@@ -17,3 +17,13 @@ jobs:
           !contains(github.event.pull_request.labels.*.name, "group_review_lgtm")
       
       - run: echo "Group Review not needed or already provided"
+
+  has_complexity_label:
+    runs-on: ubuntu-latest
+    if: >
+      !contains(
+        github.event.pull_request.labels.*.name,
+        "complexity/"
+      )
+    steps:
+      - run: echo "::error::PR Missing complexity label" && exit 1
