@@ -6,6 +6,7 @@ on:
     types:
       - opened
       - labeled
+      - unlabeled
 
 jobs:
   check_review_label:
@@ -13,8 +14,8 @@ jobs:
     steps:
       - run: echo "::error Missing review label" && exit 1
         if: >
-          contains(github.event.pull_request.labels.*.name, "needs_group_review") &&
-          !contains(github.event.pull_request.labels.*.name, "group_review_lgtm")
+          contains(github.event.pull_request.labels.*.name, 'needs_group_review') &&
+          !contains(github.event.pull_request.labels.*.name, 'group_review_lgtm')
       
       - run: echo "Group Review not needed or already provided"
 

@@ -32,7 +32,7 @@ jobs:
   pr_has_attachments:
     runs-on: ubuntu-latest
     if: >
-      !contains(github.event.pull_request.labels.*.name, "no_test_artifacts")
+      !contains(github.event.pull_request.labels.*.name, 'no_test_artifacts')
     env:
       PR_BODY: "${{ github.event.pull_request.body }}"
     steps:
