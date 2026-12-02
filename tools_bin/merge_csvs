@@ -11,7 +11,6 @@ top_dir=$(pwd)
 results_dir=""
 tests="auto_hpl coremark coremark_pro fio hammerdb_mariadb hammerdb_postgres hammerdb_mssql pig passmark pyperf phoronix_stress-ng phoronix_cockroach phoronix_nginx phoronix_phpbench phoronix_redis phoronix_sqlite phoronix_openssl specjbb speccpu2017 streams uperf"
 
-rm -rf merged_csvs missing_runs speccpu_nr specjbb_special missing_tests
 mkdir -p merged_csvs specjbb_special
 labels=""
 removal_list=""
@@ -1292,6 +1291,7 @@ case "$1" in
 	esac
 done
 
+rm -rf merged_csvs missing_runs speccpu_nr specjbb_special missing_tests
 if [[ "$retrieve_results" != "" ]]; then
 	retrieve_results_data $retrieve_results
 fi
