@@ -567,7 +567,7 @@ verify_sys_grouping()
 
 locate_results()
 {
-	rm -f csv_file_list*sys missing
+	rm -f csv_file_list*sys
 	for sys_size in $sys_grouping_files; do
 		while IFS= read -r sys
 		do
