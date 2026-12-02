@@ -11,7 +11,6 @@ top_dir=$(pwd)
 results_dir=""
 tests="auto_hpl coremark coremark_pro fio hammerdb_mariadb hammerdb_postgres hammerdb_mssql pig passmark pyperf phoronix_stress-ng phoronix_cockroach phoronix_nginx phoronix_phpbench phoronix_redis phoronix_sqlite phoronix_openssl specjbb speccpu2017 streams uperf"
 
-mkdir -p merged_csvs specjbb_special
 labels=""
 removal_list=""
 declare -a rfile_list
@@ -843,10 +842,15 @@ report_on_grep_value()
 	create_header "${header}" $ofile
 	value_line=${sys}
 	for val_file in "${results_list[@]}"; do
-		rval=`grep ${field} ${val_file} | cut -d, -f ${index}`
-		if [[ $rval == "" ]]; then
-			echo $sys is missing $name test. >> missing_tests
-			error=1
+		if [[ $val_file != "NONE" ]]; then
+			rval=`grep ${field} ${val_file} | cut -d, -f ${index}`
+			if [[ $rval == "" ]]; then
+				echo $sys is missing $name test. >> missing_tests
+				error=1
+				rval=-1
+			fi
+		else
+			rval=-1
 		fi
 		value_line=${value_line},${rval}
 	done
@@ -1131,7 +1135,12 @@ merge_test()
 				header_label=$(pull_field "${test_info}" 3)
 				if [[ $reduction_function == "report_on_grep_value" ]]; then
 					grep_on=$(pull_field "${test_info}" 4)
-					grep_on=\"${grep_on}\"
+					if [[ $grep_on != "" ]]; then
+						grep_on=\"${grep_on}\"
+					else
+						# Give an invalid name, 
+						grep_on="NONE"
+					fi
 					field_index=$(pull_field "${test_info}" 5)
 				else
 					grep_on=""
@@ -1291,6 +1300,7 @@ case "$1" in
 done
 
 rm -rf merged_csvs missing_runs speccpu_nr specjbb_special missing_tests
+mkdir -p merged_csvs specjbb_special
 if [[ "$retrieve_results" != "" ]]; then
 	retrieve_results_data $retrieve_results
 fi
@@ -1340,7 +1350,7 @@ reduce_data
 #
 # Clean up now.
 #
-/bin/bash: line 1: :989: command not found
+for remove in $removal_list; do
 	rm -rf $remove
 done
 exit 0
