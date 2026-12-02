@@ -986,7 +986,7 @@ add_speccpu2017()
 				rval=$(geomean $val_file 4)
 				if [[ $rval == "" ]]; then
 					echo $1 is missing $name test. >> missing_tests
-					continue
+					rval=NR
 				fi
 			fi
 			value_line=${value_line},${rval}
@@ -1341,7 +1341,7 @@ reduce_data
 #
 # Clean up now.
 #
-for remove in $removal_list; do
+/bin/bash: line 1: :989: command not found
 	rm -rf $remove
 done
 exit 0
