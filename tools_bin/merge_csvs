@@ -1018,7 +1018,7 @@ add_streams()
 			rval=$(max_in_line "${line}" )
 			if [[ $rval == "" ]]; then
 				echo $sys is missing $name test. >> missing_tests
-				return
+				rval=-1
 			fi
 			value_line=${value_line},${rval}
 		done
