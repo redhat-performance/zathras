@@ -10,6 +10,7 @@
     name: tf_delete
   vars:
     tf_dir: "tf"
+    tf_delete_fail_on_error: false
   ignore_errors: yes
 
 - name: Abort after cleanup

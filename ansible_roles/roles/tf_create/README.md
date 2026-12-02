@@ -47,11 +47,15 @@ Role Variables
 
 Outputs / updated data
 ----------------------
-	{{ working_dir }}/tf.rtc: the return code of the terraform operation,
-		written as "rtc: 0" on success or "rtc: 1" on failure.  The file is
-		created if it does not already exist.
-	{{ working_dir }}/tf/terraform_plan.out: captured plan output
-	{{ working_dir }}/tf/terraform_apply.out: captured apply output
+  {{ working_dir }}/tf.rtc: the return code of the terraform operation.
+      The calling playbooks preset this file to "rtc: 1" before the role
+      runs.  The role writes "rtc: 0" on success, or "rtc: 1" if the apply
+      step fails.  If init, workspace creation or plan fails, the role
+      cleans up and aborts without modifying the file, so it keeps the
+      preset "rtc: 1".  The file is created if it does not already exist
+      when the apply step is reached.
+  {{ working_dir }}/tf/terraform_plan.out: captured plan output
+  {{ working_dir }}/tf/terraform_apply.out: captured apply output
 
 Dependencies
 ------------
