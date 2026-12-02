@@ -206,7 +206,6 @@ obtain_zip_files()
 	create_sys_list
 	cat $zip_files | rev | cut -d'/' -f 1 | cut -d'.' -f 2- | rev | cut -d'_' -f2- | sort -u > $test_present
 
-	rm -f missing
 	while IFS= read -r host
 	do
 		#
