@@ -282,7 +282,9 @@ fi
 if [[ "${1}" == "cost" ]]; then
 	shift
 	python3 "${UTILS_DIR}/ibm_cost.py" "$@"
-	exit $?
+	cost_rc=$?
+	rm -f "$gl_run_info"
+	exit $cost_rc
 fi
 
 #
@@ -3862,6 +3864,9 @@ set_general_value()
 			shift_by=2
 		;;
 		--track_cost)
+			if [[ $2 != "0" ]] && [[ $2 != "1" ]]; then
+				cleanup_and_exit "$2 not valid value for --track_cost.  Valid values are 0 or 1" 1
+			fi
 			echo "$1 $2" >> $gl_cli_supplied_options
 			gl_track_cost=$2
 			shift_by=2

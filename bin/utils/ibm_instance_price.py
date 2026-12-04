@@ -37,6 +37,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -65,6 +66,24 @@ _OS_LICENSE_PREFIXES = (
 
 class IbmPriceError(Exception):
     """Pricing lookup failed."""
+
+
+# Optional shared wall-clock deadline (time.monotonic() value) for all
+# subsequent catalog lookups in this process. A caller juggling several
+# sequential lookups under one external timeout (e.g. ibm_cost_hook under
+# kick_off.sh's `timeout 90`) sets this once so a slow first lookup cannot
+# starve later ones of their own full per-request timeout.
+_lookup_deadline: Optional[float] = None
+
+
+def set_lookup_deadline(deadline: Optional[float]) -> None:
+    global _lookup_deadline
+    _lookup_deadline = deadline
+
+
+def _check_deadline() -> None:
+    if _lookup_deadline is not None and time.monotonic() >= _lookup_deadline:
+        raise IbmPriceError("catalog lookup deadline exceeded")
 
 
 def _profiles_cfg_path() -> str:
@@ -129,6 +148,9 @@ def load_known_profiles(path: Optional[str] = None, allow_live: bool = True) -> 
 
 
 def _get_json(url: str, timeout: int = DEFAULT_TIMEOUT) -> Dict[str, Any]:
+    _check_deadline()
+    if _lookup_deadline is not None:
+        timeout = max(1, min(timeout, int(_lookup_deadline - time.monotonic())))
     # Cloudflare blocks urllib's default User-Agent (Error 1010). Use a
     # curl-like agent so public Global Catalog pricing stays reachable.
     req = urllib.request.Request(
@@ -333,7 +355,7 @@ def price_breakdown_from_pricing_doc(pricing_doc: Dict[str, Any]) -> Dict[str, A
     }
 
 
-def lookup_hourly_price(profile: str, region: str) -> float:
+def _lookup_pricing_doc(profile: str, region: str) -> Dict[str, Any]:
     profile = profile.strip()
     region = region.strip()
     if not profile:
@@ -357,8 +379,16 @@ def lookup_hourly_price(profile: str, region: str) -> float:
     pricing_url = (
         f"{CATALOG}/{urllib.parse.quote(deployment_id, safe='')}/pricing"
     )
-    pricing_doc = _get_json(pricing_url)
-    return hourly_price_from_pricing_doc(pricing_doc)
+    return _get_json(pricing_url)
+
+
+def lookup_hourly_price(profile: str, region: str) -> float:
+    return hourly_price_from_pricing_doc(_lookup_pricing_doc(profile, region))
+
+
+def lookup_hourly_price_breakdown(profile: str, region: str) -> Dict[str, Any]:
+    """Hourly USD split so GPU can be priced separately from VSI compute."""
+    return price_breakdown_from_pricing_doc(_lookup_pricing_doc(profile, region))
 
 
 # Block Storage for VPC plan names under service is.volume
@@ -446,12 +476,13 @@ def _usa_usd_from_metrics(
     )
 
 
-def lookup_volume_gb_hour_price(profile: str, region: str) -> float:
-    """
-    USD per GB-hour for a VPC Block Storage volume profile.
+# Profiles that bill provisioned IOPS as a separate hourly metric in
+# addition to GB-hours (general-purpose and the *iops-tier profiles bundle
+# IOPS into the GB rate instead).
+VOLUME_IOPS_BILLED_PROFILES = {"custom", "sdp"}
 
-    Example: general-purpose in us-south → is.volume.generalpurpose.GB.
-    """
+
+def _volume_pricing_doc(profile: str, region: str) -> Dict[str, Any]:
     profile = (profile or "general-purpose").strip()
     region = region.strip()
     plan_name = VOLUME_PLAN_BY_PROFILE.get(profile)
@@ -466,13 +497,41 @@ def lookup_volume_gb_hour_price(profile: str, region: str) -> float:
         [f"{plan_name}-{region}", f"{plan_name}-{region}-rc"],
         region,
     )
-    pricing_doc = _get_json(
-        f"{CATALOG}/{urllib.parse.quote(deployment_id, safe='')}/pricing"
-    )
+    return _get_json(f"{CATALOG}/{urllib.parse.quote(deployment_id, safe='')}/pricing")
+
+
+def lookup_volume_gb_hour_price(profile: str, region: str) -> float:
+    """
+    USD per GB-hour for a VPC Block Storage volume profile.
+
+    Example: general-purpose in us-south → is.volume.generalpurpose.GB.
+    """
+    pricing_doc = _volume_pricing_doc(profile, region)
     return _usa_usd_from_metrics(
         pricing_doc,
         prefer_units=("GIGABYTE_HOURS",),
         prefer_metric_substrings=(".GB", "gigabyte", "generalpurpose", "iops"),
+    )
+
+
+def lookup_volume_iops_hour_price(profile: str, region: str) -> float:
+    """
+    USD per provisioned-IOPS-hour for a custom/sdp VPC Block Storage volume.
+
+    Example: custom in us-south → is.volume.custom.IOPS. Raises IbmPriceError
+    for profiles (general-purpose, *iops-tier) that bundle IOPS into the
+    GB-hour rate instead of billing it separately.
+    """
+    profile = (profile or "").strip()
+    if profile not in VOLUME_IOPS_BILLED_PROFILES:
+        raise IbmPriceError(
+            f"Profile {profile!r} does not bill IOPS separately from GB-hours"
+        )
+    pricing_doc = _volume_pricing_doc(profile, region)
+    return _usa_usd_from_metrics(
+        pricing_doc,
+        prefer_units=("IOPS_HOURS", "IOPS_HOUR"),
+        prefer_metric_substrings=(".IOPS",),
     )
 
 
@@ -606,7 +665,7 @@ def run_self_test() -> int:
             )
             return 1
     try:
-        profiles = load_known_profiles()
+        profiles = load_known_profiles(allow_live=False)
     except IbmPriceError as exc:
         print(f"SELFTEST FAIL: {exc}", file=sys.stderr)
         return 1

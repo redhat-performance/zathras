@@ -30,8 +30,9 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 import glob
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -48,13 +49,21 @@ if _UTILS_DIR not in sys.path:
 try:
     from ibm_instance_price import (
         lookup_hourly_price,
+        lookup_hourly_price_breakdown,
         lookup_volume_gb_hour_price,
+        lookup_volume_iops_hour_price,
         lookup_floating_ip_hourly_price,
+        set_lookup_deadline,
+        VOLUME_IOPS_BILLED_PROFILES,
     )
 except ImportError:  # pragma: no cover
     lookup_hourly_price = None  # type: ignore
+    lookup_hourly_price_breakdown = None  # type: ignore
     lookup_volume_gb_hour_price = None  # type: ignore
+    lookup_volume_iops_hour_price = None  # type: ignore
     lookup_floating_ip_hourly_price = None  # type: ignore
+    set_lookup_deadline = None  # type: ignore
+    VOLUME_IOPS_BILLED_PROFILES = frozenset()  # type: ignore
 
 
 class CostError(Exception):
@@ -78,6 +87,7 @@ class ResourceUsage:
     attribution: str = "direct"
     notes: str = ""
     billable: bool = True
+    iops: Optional[float] = None
 
 
 @dataclass
@@ -261,8 +271,20 @@ def load_overrides(path: Optional[str] = None) -> List[Dict[str, str]]:
     return rows
 
 
+EXPECTED_OVERRIDE_UNIT = {
+    "vm": "INSTANCE_HOUR",
+    "gpu": "GPU_HOUR",
+    "volume": "GB_HOUR",
+    "floating_ip": "IP_HOUR",
+}
+
+
 def override_rate(
-    rows: List[Dict[str, str]], resource_type: str, sku: str, region: str
+    rows: List[Dict[str, str]],
+    resource_type: str,
+    sku: str,
+    region: str,
+    warnings: Optional[List[str]] = None,
 ) -> Optional[Tuple[float, str, str]]:
     for row in rows:
         if row["resource_type"] != resource_type:
@@ -270,6 +292,23 @@ def override_rate(
         if row["sku"] != sku and row["sku"] != "*":
             continue
         if row["region"] not in (region, "*"):
+            continue
+        expected_unit = EXPECTED_OVERRIDE_UNIT.get(resource_type)
+        if expected_unit and row["unit"] != expected_unit:
+            if warnings is not None:
+                warnings.append(
+                    f"pricing override for {resource_type} {row['sku']} "
+                    f"{row['region']!r} has unit {row['unit']!r}, expected "
+                    f"{expected_unit!r}; ignoring this row"
+                )
+            continue
+        if row["currency"] != CURRENCY:
+            if warnings is not None:
+                warnings.append(
+                    f"pricing override for {resource_type} {row['sku']} "
+                    f"{row['region']!r} has currency {row['currency']!r}, only "
+                    f"{CURRENCY!r} is supported; ignoring this row"
+                )
             continue
         return float(row["hourly_rate"]), row["currency"], row["unit"]
     return None
@@ -288,6 +327,7 @@ def resolve_rate(
     gpu_hourly: Optional[float] = None,
     compute_hourly: Optional[float] = None,
     rate_cache: Optional[Dict[str, Optional[float]]] = None,
+    warnings: Optional[List[str]] = None,
 ) -> Tuple[Optional[float], str, str]:
     """
     Returns (hourly_rate, pricing_source, currency).
@@ -295,7 +335,7 @@ def resolve_rate(
     For volumes the rate is USD per GB-hour.
     For floating IPs the rate is USD per IP-hour.
     """
-    hit = override_rate(overrides, resource_type, sku, region)
+    hit = override_rate(overrides, resource_type, sku, region, warnings=warnings)
     if hit:
         rate, currency, _unit = hit
         return rate, "pricing_override", currency
@@ -404,6 +444,37 @@ def calculate_resource_cost(
     )
 
 
+def _add_iops_cost(
+    cost: ResourceCost,
+    usage: ResourceUsage,
+    iops_lookup: Callable[[str, str], float],
+    warn: List[str],
+) -> ResourceCost:
+    """
+    Add the provisioned-IOPS-hour charge for custom/sdp volumes on top of
+    their GB-hour cost -- IBM bills these two components separately.
+    """
+    try:
+        iops_rate = float(iops_lookup(usage.sku, usage.region))
+    except Exception as exc:  # noqa: BLE001 - fail open, keep the GB-hour cost
+        warn.append(
+            f"{usage.resource_name}: no IOPS rate for sku={usage.sku} "
+            f"region={usage.region}: {exc}"
+        )
+        return cost
+    hours = hours_from_seconds(usage.runtime_seconds)
+    iops_total = usage.iops * hours * iops_rate
+    calc = (
+        cost.calculation + f"; + {usage.iops:.0f} IOPS × {hours:.6f} h × "
+        f"{iops_rate} {cost.currency}/IOPS-hour = {iops_total:.6f}"
+    )
+    return replace(
+        cost,
+        total_cost=(cost.total_cost or 0.0) + iops_total,
+        calculation=calc,
+    )
+
+
 def _unix(value: Optional[str]) -> Optional[int]:
     if value is None or value == "":
         return None
@@ -442,12 +513,24 @@ def discover_window(
         or life.get("terraform_apply_start_unix")
         or life.get("create_start_unix")
     )
-    end = _unix(
-        life.get("terraform_destroy_end_unix")
-        or life.get("terraform_destroy_start_unix")
-        or life.get("terminate_end_unix")
-        or life.get("terminate_start_unix")
+    end_key = next(
+        (
+            key
+            for key in (
+                "terraform_destroy_end_unix",
+                "terraform_destroy_start_unix",
+                "terminate_end_unix",
+                "terminate_start_unix",
+            )
+            if life.get(key)
+        ),
+        None,
     )
+    end = _unix(life.get(end_key)) if end_key else None
+    # start/end_unix keys mark confirmed completion; *_start_unix keys mark an
+    # open interval -- destroy never confirmed done, so billing after that
+    # point (e.g. a hung/failed teardown) is not included.
+    end_is_open_interval = end_key in ("terraform_destroy_start_unix", "terminate_start_unix")
     source = "ibm_lifecycle"
     if life.get("terraform_apply_end_unix") or life.get("terraform_destroy_end_unix"):
         source = "terraform_apply_to_destroy"
@@ -455,7 +538,13 @@ def discover_window(
         seconds, note = runtime_seconds(start, end)
         if note == "end_before_start":
             warnings.append("lifecycle end is before start; runtime set to 0")
-        return start, end, seconds, source, False, warnings
+        if end_is_open_interval:
+            warnings.append(
+                "destroy end timestamp missing; using destroy start as the "
+                "window end, so cost after destroy began (e.g. a hung or "
+                "failed teardown) is not included"
+            )
+        return start, end, seconds, source, end_is_open_interval, warnings
 
     tests = parse_test_times(os.path.join(run_dir, "test_times"))
     if tests:
@@ -592,6 +681,7 @@ def resources_from_terraform_inventory(
         elif rtype == "ibm_is_volume":
             sku = str(vals.get("profile") or DEFAULT_BOOT_PROFILE)
             cap = vals.get("capacity") or vals.get("size") or 0
+            iops = vals.get("iops")
             usages.append(
                 ResourceUsage(
                     resource_id=rid,
@@ -608,6 +698,7 @@ def resources_from_terraform_inventory(
                     unit="GB_HOUR",
                     notes=f"terraform {address}",
                     billable=True,
+                    iops=float(iops) if iops else None,
                 )
             )
         elif rtype == "ibm_is_floating_ip":
@@ -850,12 +941,29 @@ def price_run(
     floating_ip_lookup: Optional[Callable[[str], float]] = None,
     gpu_hourly: Optional[float] = None,
     compute_hourly: Optional[float] = None,
+    iops_lookup: Optional[Callable[[str, str], float]] = None,
     warnings: Optional[List[str]] = None,
 ) -> RunCost:
     overrides = overrides if overrides is not None else load_overrides()
     priced: List[ResourceCost] = []
     warn = list(warnings or [])
     rate_cache: Dict[str, Optional[float]] = {}
+    # Resolve the GPU rate that will actually be applied (a pricing_override
+    # row always wins over the gpu_hourly param -- see resolve_rate) so the
+    # VSI line's instance_cost subtraction below matches what the GPU line
+    # is really priced at. Using the raw gpu_hourly param here would
+    # under-subtract (and double-count GPU cost) whenever a gpu override
+    # is configured.
+    gpu_usage = next((u for u in usages if u.resource_type == "gpu"), None)
+    effective_gpu_rate = None
+    if gpu_usage is not None:
+        effective_gpu_rate, _gpu_source, _gpu_currency = resolve_rate(
+            "gpu",
+            gpu_usage.sku,
+            gpu_usage.region,
+            overrides=overrides,
+            gpu_hourly=gpu_hourly,
+        )
     for usage in usages:
         if not usage.billable:
             priced.append(
@@ -874,10 +982,10 @@ def price_run(
         extra_compute = compute_hourly if usage.resource_type == "vm" else None
         # When GPU is split, do not double-count GPU in the VSI line:
         vm_instance_cost = instance_cost
-        if usage.resource_type == "vm" and extra_compute is None and gpu_hourly:
+        if usage.resource_type == "vm" and extra_compute is None and effective_gpu_rate:
             # instance_cost includes GPU; subtract if we emit a GPU line.
             if instance_cost is not None:
-                vm_instance_cost = max(0.0, instance_cost - gpu_hourly)
+                vm_instance_cost = max(0.0, instance_cost - effective_gpu_rate)
         rate, source, currency = resolve_rate(
             usage.resource_type,
             usage.sku,
@@ -890,15 +998,22 @@ def price_run(
             gpu_hourly=extra_gpu,
             compute_hourly=extra_compute,
             rate_cache=rate_cache,
+            warnings=warn,
         )
         if rate is None:
             warn.append(
                 f"{usage.resource_name}: no {usage.resource_type} rate for "
                 f"sku={usage.sku} region={usage.region}"
             )
-        priced.append(
-            calculate_resource_cost(usage, rate, source, currency=currency)
-        )
+        cost = calculate_resource_cost(usage, rate, source, currency=currency)
+        if (
+            usage.resource_type == "volume"
+            and usage.sku in VOLUME_IOPS_BILLED_PROFILES
+            and usage.iops
+            and iops_lookup is not None
+        ):
+            cost = _add_iops_cost(cost, usage, iops_lookup, warn)
+        priced.append(cost)
 
     known = [r.total_cost for r in priced if r.total_cost is not None]
     total = sum(known) if known else None
@@ -979,9 +1094,11 @@ def apply_shared_attribution(runs: List[RunCost]) -> List[RunCost]:
             own = rc.usage.runtime_seconds or 0
             if own <= 0 or others <= 0:
                 continue
-            # Charge this run only for its exclusive+shared slice:
-            # shared seconds are split equally among overlapping runs.
-            share = own / (own + others) if (own + others) else 1.0
+            # Charge this run for its exclusive seconds (own - others) plus
+            # half of the seconds shared with other runs: share = (exclusive
+            # + others/2) / own = 1 - others/(2*own). Clamp defensively for
+            # 3+-way overlaps where summed pairwise "others" can exceed own.
+            share = max(0.0, min(1.0, 1.0 - others / (2.0 * own)))
             rc.total_cost = rc.total_cost * share
             rc.usage.attribution = "time_overlap"
             rc.calculation += f"; shared-resource factor {share:.6f}"
@@ -1333,6 +1450,8 @@ def cost_run_dir(
     floating_ip_lookup: Any = _LOOKUP_DEFAULT,
     gpu_hourly: Optional[float] = None,
     compute_hourly: Optional[float] = None,
+    gpu_breakdown_lookup: Any = _LOOKUP_DEFAULT,
+    iops_lookup: Any = _LOOKUP_DEFAULT,
     use_catalog: bool = False,
 ) -> RunCost:
     header, usages, warnings = discover_ibm_resources(
@@ -1347,6 +1466,30 @@ def cost_run_dir(
         volume_lookup = lookup_volume_gb_hour_price
     if floating_ip_lookup is _LOOKUP_DEFAULT:
         floating_ip_lookup = lookup_floating_ip_hourly_price
+    if iops_lookup is _LOOKUP_DEFAULT:
+        iops_lookup = lookup_volume_iops_hour_price
+    if gpu_breakdown_lookup is _LOOKUP_DEFAULT:
+        gpu_breakdown_lookup = lookup_hourly_price_breakdown
+    gpu_usage = next((u for u in usages if u.resource_type == "gpu"), None)
+    if (
+        use_catalog
+        and gpu_usage is not None
+        and gpu_hourly is None
+        and compute_hourly is None
+        and gpu_breakdown_lookup is not None
+        and not override_rate(overrides, "gpu", gpu_usage.sku, gpu_usage.region)
+    ):
+        # No gpu pricing_override is configured: split the VSI's single
+        # catalog rate into compute/GPU hours so the GPU category isn't
+        # always "unavailable" for real GX runs.
+        try:
+            breakdown = gpu_breakdown_lookup(gpu_usage.sku, gpu_usage.region)
+            gpu_hourly = breakdown["gpu_hourly"]
+            compute_hourly = breakdown["compute_hourly"]
+        except Exception as exc:  # noqa: BLE001 - fail open, keep combined pricing
+            warnings.append(
+                f"GPU/compute catalog breakdown failed for {gpu_usage.sku}: {exc}"
+            )
     lookup = catalog_lookup
     if use_catalog and lookup is None:
         lookup = lookup_hourly_price
@@ -1360,6 +1503,7 @@ def cost_run_dir(
         floating_ip_lookup=floating_ip_lookup,
         gpu_hourly=gpu_hourly,
         compute_hourly=compute_hourly,
+        iops_lookup=iops_lookup,
         warnings=warnings,
     )
 
@@ -1373,7 +1517,7 @@ def find_latest_ibm_run(root: str) -> Optional[str]:
         if info.get("system_type") != "ibm":
             continue
         stamp = os.path.getmtime(os.path.join(dirpath, "ansible_vars_main.yml"))
-        for name in ("instance_lifecycle", "cost_report.json", "test_times"):
+        for name in ("instance_lifecycle", "test_times"):
             path = os.path.join(dirpath, name)
             if os.path.isfile(path):
                 stamp = max(stamp, os.path.getmtime(path))
@@ -1456,6 +1600,18 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         help="Query IBM Global Catalog if instance_cost is missing",
     )
     parser.add_argument(
+        "--catalog-timeout-budget",
+        type=float,
+        default=None,
+        help=(
+            "Shared wall-clock budget in seconds for all --use-catalog lookups "
+            "combined. Unfinished lookups past the budget are marked unavailable "
+            "instead of each getting a fresh per-request timeout. Use this when "
+            "an external caller (e.g. ibm_cost_hook under kick_off.sh's "
+            "`timeout 90`) kills the whole process after a fixed deadline."
+        ),
+    )
+    parser.add_argument(
         "--attach-results",
         action="store_true",
         help="Copy cost reports into results_*.zip / results_*.tar if present",
@@ -1481,6 +1637,8 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     if not os.path.isdir(run_dir):
         return _fail(f"not a directory: {run_dir}")
 
+    if args.use_catalog and args.catalog_timeout_budget and set_lookup_deadline:
+        set_lookup_deadline(time.monotonic() + args.catalog_timeout_budget)
     try:
         run = cost_run_dir(
             run_dir,
@@ -1490,6 +1648,9 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         )
     except Exception as exc:  # noqa: BLE001 - plugin must not crash the runner
         return _fail(str(exc))
+    finally:
+        if set_lookup_deadline:
+            set_lookup_deadline(None)
 
     payload = run_to_json(run)
     if args.record:

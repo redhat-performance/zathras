@@ -138,9 +138,11 @@
   register: create_time_end
 
 - name: Record instance lifecycle timestamps
-  copy:
-    dest: "{{ working_dir }}/instance_lifecycle"
-    content: |
+  blockinfile:
+    path: "{{ working_dir }}/instance_lifecycle"
+    create: yes
+    marker: "# {mark} IBM instance lifecycle"
+    block: |
       create_start_unix={{ create_time_start.stdout }}
       create_end_unix={{ create_time_end.stdout }}
       runtime_source=ibm_lifecycle

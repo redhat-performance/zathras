@@ -74,7 +74,7 @@ snapshot_tf()
 	fi
 	(
 		cd "$tf_dir" || exit 0
-		terraform show -json > "$inv.tmp" 2>/dev/null
+		terraform show -json > "$inv.tmp" 2>/dev/null || rm -f "$inv.tmp"
 	)
 	if [[ -s "$inv.tmp" ]]; then
 		mv "$inv.tmp" "$inv" 2>/dev/null
@@ -87,6 +87,7 @@ snapshot_tf()
 
 case "$event" in
 	before_apply)
+		sed -i '/^terraform_/d' "$life" 2>/dev/null
 		append_life terraform_apply_start_unix "$(now_unix)"
 		;;
 	after_apply)
@@ -102,7 +103,11 @@ case "$event" in
 		;;
 	after_run)
 		if [[ -f "$here/ibm_cost.py" ]]; then
-			python3 "$here/ibm_cost.py" --fail-open --use-catalog --record --attach-results "$run_dir" \
+			# kick_off.sh wraps this whole hook in `timeout 90`; leave
+			# margin for process startup, inventory parsing, and report
+			# writing/attach so a slow catalog lookup can't eat that budget.
+			python3 "$here/ibm_cost.py" --fail-open --use-catalog --catalog-timeout-budget 60 \
+				--record --attach-results "$run_dir" \
 				>> "$run_dir/cost_hook.log" 2>&1
 			log "after_run calculator rc=$?"
 		else

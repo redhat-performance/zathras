@@ -8,6 +8,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 
 UTILS = os.path.dirname(os.path.abspath(__file__))
@@ -160,6 +161,38 @@ class PricingTests(unittest.TestCase):
         self.assertAlmostEqual(eu[0], 1.7)
         self.assertIsNone(miss)
 
+    def test_override_unit_mismatch_is_ignored_with_warning(self):
+        rows = [
+            {
+                "resource_type": "vm",
+                "sku": "bx2-16x64",
+                "region": "us-south",
+                "unit": "GB_HOUR",
+                "hourly_rate": "1.5",
+                "currency": "USD",
+            }
+        ]
+        warnings: list = []
+        hit = ibm_cost.override_rate(rows, "vm", "bx2-16x64", "us-south", warnings=warnings)
+        self.assertIsNone(hit)
+        self.assertTrue(any("unit" in w for w in warnings))
+
+    def test_override_non_usd_is_ignored_with_warning(self):
+        rows = [
+            {
+                "resource_type": "vm",
+                "sku": "bx2-16x64",
+                "region": "us-south",
+                "unit": "INSTANCE_HOUR",
+                "hourly_rate": "1.5",
+                "currency": "EUR",
+            }
+        ]
+        warnings: list = []
+        hit = ibm_cost.override_rate(rows, "vm", "bx2-16x64", "us-south", warnings=warnings)
+        self.assertIsNone(hit)
+        self.assertTrue(any("currency" in w for w in warnings))
+
     def test_missing_pricing(self):
         usage = ibm_cost.ResourceUsage(
             resource_id="vm",
@@ -299,6 +332,65 @@ class CostScenarioTests(unittest.TestCase):
             self.assertAlmostEqual(gpu[0].total_cost, 2.09)
             self.assertAlmostEqual(vm[0].total_cost, 0.519)
 
+    def test_gpu_override_subtracted_from_instance_cost(self):
+        # instance_cost is the combined catalog rate for the whole gx profile
+        # (compute + GPU). With a gpu pricing_override configured but no vm
+        # override, the VM line must drop to the remaining compute-only
+        # portion so the GPU charge isn't counted in both lines.
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = _run_dir(
+                tmp,
+                sku="gx2-8x64x1v100",
+                instance_cost="2.609",
+                lifecycle="create_end_unix=0\nterminate_start_unix=3600\n",
+            )
+            header, usages, warnings = ibm_cost.discover_ibm_resources(run_dir)
+            run = ibm_cost.price_run(
+                header,
+                usages,
+                overrides=[
+                    {
+                        "resource_type": "gpu",
+                        "sku": "gx2-8x64x1v100",
+                        "region": "us-south",
+                        "unit": "GPU_HOUR",
+                        "hourly_rate": "2.09",
+                        "currency": "USD",
+                    }
+                ],
+                instance_cost=2.609,
+                warnings=warnings,
+            )
+            gpu = [r for r in run.resources if r.usage.resource_type == "gpu"][0]
+            vm = [r for r in run.resources if r.usage.resource_type == "vm"][0]
+            self.assertAlmostEqual(gpu.total_cost, 2.09)
+            self.assertAlmostEqual(vm.total_cost, 0.519, places=6)
+
+    def test_gpu_catalog_breakdown_used_when_no_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = _run_dir(
+                tmp,
+                sku="gx2-8x64x1v100",
+                instance_cost="2.609",
+                lifecycle="create_end_unix=0\nterminate_start_unix=3600\n",
+            )
+            run = ibm_cost.cost_run_dir(
+                run_dir,
+                overrides_path=os.path.join(tmp, "no_such_overrides.cfg"),
+                volume_lookup=None,
+                floating_ip_lookup=None,
+                gpu_breakdown_lookup=lambda sku, region: {
+                    "gpu_hourly": 2.09,
+                    "compute_hourly": 0.519,
+                },
+                use_catalog=True,
+            )
+            gpu = [r for r in run.resources if r.usage.resource_type == "gpu"][0]
+            vm = [r for r in run.resources if r.usage.resource_type == "vm"][0]
+            self.assertAlmostEqual(gpu.total_cost, 2.09)
+            self.assertEqual(gpu.pricing_source, "ibm_global_catalog")
+            self.assertAlmostEqual(vm.total_cost, 0.519, places=6)
+
     def test_vm_plus_storage(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = self._price(
@@ -436,13 +528,36 @@ class CostScenarioTests(unittest.TestCase):
             estimated_24h_cost=240.0,
         )
         ibm_cost.apply_shared_attribution([run_a, run_b])
-        # overlap 3600s; each own=7200, others=3600 → share 7200/10800 = 2/3
-        self.assertAlmostEqual(run_a.resources[0].total_cost, 20.0 * 2 / 3)
-        self.assertAlmostEqual(run_b.resources[0].total_cost, 20.0 * 2 / 3)
+        # overlap 3600s; each own=7200, others=3600 → exclusive 3600s + half
+        # of the shared 3600s = 5400s of the 7200s billed, i.e. 15.0 of 20.0.
+        self.assertAlmostEqual(run_a.resources[0].total_cost, 15.0)
+        self.assertAlmostEqual(run_b.resources[0].total_cost, 15.0)
         self.assertEqual(run_a.resources[0].usage.attribution, "time_overlap")
 
 
 class EdgeCaseTests(unittest.TestCase):
+    def test_find_latest_ignores_cost_report_mtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_dir = _run_dir(
+                tmp,
+                name="old_run",
+                lifecycle="create_end_unix=0\nterminate_start_unix=10\n",
+            )
+            new_dir = _run_dir(
+                tmp,
+                name="new_run",
+                lifecycle="create_end_unix=100\nterminate_start_unix=200\n",
+            )
+            old_time = time.time() - 1000
+            new_time = time.time()
+            for d, stamp in ((old_dir, old_time), (new_dir, new_time)):
+                for name in ("ansible_vars_main.yml", "instance_lifecycle"):
+                    os.utime(os.path.join(d, name), (stamp, stamp))
+            # Re-recording an old run's cost report must not make it "latest".
+            with open(os.path.join(old_dir, "cost_report.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            self.assertEqual(ibm_cost.find_latest_ibm_run(tmp), new_dir)
+
     def test_resource_started_before_and_stopped_after(self):
         # Lifecycle is still the billable window for this run.
         with tempfile.TemporaryDirectory() as tmp:
@@ -733,6 +848,83 @@ class TerraformInventoryTests(unittest.TestCase):
     def test_fail_open_does_not_return_error(self):
         rc = ibm_cost.main(["--fail-open", "/no/such/run/dir"])
         self.assertEqual(rc, 0)
+
+    def test_destroy_start_only_is_flagged_as_estimate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = _run_dir(
+                tmp,
+                lifecycle=(
+                    "terraform_apply_end_unix=0\n"
+                    "terraform_destroy_start_unix=3600\n"
+                ),
+            )
+            start, end, seconds, _source, estimate, warnings = ibm_cost.discover_window(run_dir)
+            self.assertEqual(start, 0)
+            self.assertEqual(end, 3600)
+            self.assertEqual(seconds, 3600)
+            self.assertTrue(estimate)
+            self.assertTrue(any("destroy end timestamp missing" in w for w in warnings))
+
+    def test_custom_volume_iops_priced_separately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inv = {
+                "values": {
+                    "root_module": {
+                        "resources": [
+                            {
+                                "address": "ibm_is_instance.test[0]",
+                                "type": "ibm_is_instance",
+                                "values": {
+                                    "id": "vm-1",
+                                    "name": "zathras-bx2",
+                                    "profile": "bx2-4x16",
+                                    "boot_volume": [{"size": 100}],
+                                },
+                            },
+                            {
+                                "address": "ibm_is_volume.data_volume[0]",
+                                "type": "ibm_is_volume",
+                                "values": {
+                                    "id": "vol-1",
+                                    "name": "zathras-volume-00",
+                                    "profile": "custom",
+                                    "capacity": 100,
+                                    "iops": 1000,
+                                },
+                            },
+                        ]
+                    }
+                }
+            }
+            run_dir = _run_dir(
+                tmp,
+                instance_cost="0.201",
+                lifecycle=(
+                    "terraform_apply_end_unix=0\nterraform_destroy_end_unix=3600\n"
+                ),
+            )
+            with open(
+                os.path.join(run_dir, "terraform_inventory.json"), "w", encoding="utf-8"
+            ) as fh:
+                json.dump(inv, fh)
+            header, usages, warnings = ibm_cost.discover_ibm_resources(run_dir)
+            run = ibm_cost.price_run(
+                header,
+                usages,
+                overrides=[],
+                instance_cost=0.201,
+                volume_lookup=lambda p, r: 0.0002,
+                iops_lookup=lambda p, r: 0.00005,
+                warnings=warnings,
+            )
+            vol = [
+                r
+                for r in run.resources
+                if r.usage.resource_type == "volume" and r.usage.sku == "custom"
+            ][0]
+            self.assertAlmostEqual(
+                vol.total_cost, 100 * 0.0002 + 1000 * 0.00005, places=8
+            )
 
     def test_representative_bx2_run_categories(self):
         """Mirror gist run: bx2-4x16, boot volume, floating IP, no GPU/data disks."""
