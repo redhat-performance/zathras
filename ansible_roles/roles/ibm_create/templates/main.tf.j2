@@ -61,11 +61,16 @@ resource "ibm_is_security_group" "zathras_sg" {
   resource_group = var.resource_group_id
 }
 
-# Security group rules - Allow all inbound
-resource "ibm_is_security_group_rule" "zathras_sg_rule_inbound_all" {
+# Security group rules - Allow inbound SSH only
+resource "ibm_is_security_group_rule" "zathras_sg_rule_inbound_ssh" {
   group     = ibm_is_security_group.zathras_sg.id
   direction = "inbound"
   remote    = "0.0.0.0/0"
+
+  tcp {
+    port_min = 22
+    port_max = 22
+  }
 }
 
 # Security group rules - Allow all outbound
