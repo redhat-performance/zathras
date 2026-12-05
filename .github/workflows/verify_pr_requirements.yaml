@@ -28,3 +28,21 @@ jobs:
           jira_ticket: true
           jira_project: RPOPC
           jira_url: https://issues.redhat.com
+
+  pr_has_attachments:
+    runs-on: ubuntu-latest
+    if: >
+      !contains(github.event.pull_request.labels.*.name, 'no_test_artifacts')
+    env:
+      PR_BODY: "${{ github.event.pull_request.body }}"
+    steps:
+      - name: Check PR body for uploaded files or links
+        run: |
+          # Looks for GitHub attachment URLs (images, zips, pdfs uploaded in PR UI)
+          if echo "$PR_BODY" | grep -Eq 'https://github\.com/user-attachments/(files|assets)/'; then
+            echo "Test artifact attachment detected in PR body."
+            exit 0
+          fi
+
+          echo "::error::PR description does not contain an uploaded test artifact. Drag and drop your test results into the PR description."
+          exit 1

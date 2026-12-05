@@ -6,16 +6,25 @@ on:
     types:
       - opened
       - labeled
-
-env:
-  TARGET_LABEL: 'group_review_lgtm'
+      - unlabeled
 
 jobs:
   check_review_label:
     runs-on: ubuntu-latest
     steps:
       - run: echo "::error Missing review label" && exit 1
-        if: "!contains(github.event.pull_request.labels.*.name, env.TARGET_LABEL)"
+        if: >
+          contains(github.event.pull_request.labels.*.name, 'needs_group_review') &&
+          !contains(github.event.pull_request.labels.*.name, 'group_review_lgtm')
       
-      - run: echo "Has review label"
-      
+      - run: echo "Group Review not needed or already provided"
+
+  has_complexity_label:
+    runs-on: ubuntu-latest
+    if: >
+      !contains(
+        github.event.pull_request.labels.*.name,
+        "complexity/"
+      )
+    steps:
+      - run: echo "::error::PR Missing complexity label" && exit 1
