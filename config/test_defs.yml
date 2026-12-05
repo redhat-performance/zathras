@@ -183,3 +183,9 @@ test_defs:
     test_name: cockroachdb
     test_description: cockroachdb-wrapper stable config (180s duration, 30s ramp)
     archive_results: "yes"
+
+  test29:
+    test_template: valkey_template.yml
+    test_name: valkey
+    test_description: valkey-wrapper stable default config (3 iterations)
+    archive_results: "yes"
