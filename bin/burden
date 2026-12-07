@@ -189,6 +189,7 @@ gl_selinux_level="enforcing"
 gl_selinux_state=$value_not_set
 gl_selinux_state_set=0
 gl_ibm_api_key=""
+gl_ibm_vpc_name=""
 gl_ssh_key_file=""
 gl_ssh_pub_key_file=""
 gl_show_os_versions=0;
@@ -2208,6 +2209,7 @@ create_ansible_options()
 		else
 			echo "  ssh_pub_key: ${gl_ssh_pub_key_file}" >> ansible_vars_main.yml
 		fi
+		echo "  ibm_vpc_name: \"${gl_ibm_vpc_name}\"" >> ansible_vars_main.yml
 		#
 		# local system type, user is expected to be root. cloud systems are expected
 		# to be non-root. Note: user_parent_home_dir is set after set_user_name
@@ -3751,6 +3753,8 @@ usage()
 	echo "      Default is to terminate"
 	echo "  --use_spot 0/1: uses spot pricing based on the contents of config/spot_price.cfg.  Default is not"
 	echo "      to use spot_pricing"
+	echo "  --ibm_vpc_name <name>: (IBM only) reuse an existing VPC instead of creating a new one per run."
+	echo "      Default is to create a new VPC each run."
 	cleanup_and_exit "" 1
 }
 
@@ -4045,6 +4049,13 @@ set_general_value()
 			fi
 			shift_by=2
 		;;
+		--ibm_vpc_name)
+			if [[ $gl_ibm_vpc_name == "" ]]; then
+				echo "$1 $2" >> $gl_cli_supplied_options
+				gl_ibm_vpc_name=$2
+			fi
+			shift_by=2
+		;;
 		--test_def_dir)
 			if [[ $gl_test_def_dir_set -eq 0 ]]; then
 				gl_test_def_dir_set=1
@@ -4195,6 +4206,7 @@ grab_cli_data()
 		"gl_total_sys_file"
 		"host_config"
 		"ibm_api_key"
+		"ibm_vpc_name"
 		"individ_vars"
 		"java_version"
 		"kit_upload_directory"
