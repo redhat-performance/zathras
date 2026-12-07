@@ -59,7 +59,7 @@ variable "network_count" {
   default     = 0
 }
 
-variable "vpc_name" {
+variable "ibm_vpc_name" {
   description = "Existing VPC name (if empty, creates new VPC)"
   type        = string
   default     = ""

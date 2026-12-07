@@ -23,20 +23,20 @@ provider "ibm" {
 
 # Get the VPC
 data "ibm_is_vpc" "zathras_vpc" {
-  count = var.vpc_name != "" ? 1 : 0
-  name  = var.vpc_name
+  count = var.ibm_vpc_name != "" ? 1 : 0
+  name  = var.ibm_vpc_name
 }
 
 # Get or create VPC
 resource "ibm_is_vpc" "zathras_vpc" {
-  count          = var.vpc_name == "" ? 1 : 0
+  count          = var.ibm_vpc_name == "" ? 1 : 0
   name           = "${local.name_prefix}-vpc"
   resource_group = var.resource_group_id
   tags           = [var.User, var.Project]
 }
 
 locals {
-  vpc_id = var.vpc_name != "" ? data.ibm_is_vpc.zathras_vpc[0].id : ibm_is_vpc.zathras_vpc[0].id
+  vpc_id = var.ibm_vpc_name != "" ? data.ibm_is_vpc.zathras_vpc[0].id : ibm_is_vpc.zathras_vpc[0].id
   # IBM Cloud caps names at 63 chars. Longest pattern here is
   # "<run_label>-<suffix>-<machine_type>-private-subnet-<idx>": 9 (suffix) +
   # 20 (worst-case machine_type) + 16 ("-private-subnet-") + 2 (idx) = 47

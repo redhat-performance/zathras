@@ -117,7 +117,7 @@
 | <nobr>`--create_only`</nobr> | - | Only perform VM creation and OS installation, then stop |
 | <nobr>`--terminate_cloud`</nobr> | `0`/`1` | Terminate (1) or leave running (0) cloud instance. Default: 1 (terminate) |
 | <nobr>`--create_attempts`</nobr> | `<n>` | Number of attempts to create instance with designated CPU type. Default: 5 |
-| <nobr>`--vpc_name`</nobr> | `<name>` | Reuse an existing VPC instead of creating a new one per run (IBM only). Default: create a new VPC each run |
+| <nobr>`--ibm_vpc_name`</nobr> | `<name>` | Reuse an existing VPC instead of creating a new one per run (IBM only). Default: create a new VPC each run |
 
 ### Spot Instances
 
