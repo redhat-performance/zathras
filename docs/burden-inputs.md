@@ -45,6 +45,7 @@
 | <nobr>`--results_prefix`</nobr> | `<prefix>` | Run directory prefix |
 | <nobr>`--archive`</nobr> | `<dir>/<results>` | Location to save archive information |
 | <nobr>`--persistent_log`</nobr> | - | Enable persistent logging |
+| <nobr>`--reporting_sysname`</nobr> | `<dir>` | Name of the directory to run from and place the results in.  Default is hostname |
 | <nobr>`--retry_failed_tests`</nobr> | `0`/`1` | Retry detected failed tests if set to 1. Default: 1 |
 | <nobr>`--ansible_noise_level`</nobr> | `<level>` | Ansible output verbosity. Values: `normal` (standard),<br>`dense` (task names only), `silence` (nothing) |
 | <nobr>`--run_chronicler`</nobr> | - | After tests complete, run Chronicler (pip install<br>chronicler[opensearch]) to export to OpenSearch."
