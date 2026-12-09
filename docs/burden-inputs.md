@@ -45,6 +45,7 @@
 | <nobr>`--results_prefix`</nobr> | `<prefix>` | Run directory prefix |
 | <nobr>`--archive`</nobr> | `<dir>/<results>` | Location to save archive information |
 | <nobr>`--persistent_log`</nobr> | - | Enable persistent logging |
+| <nobr>`--reporting_sysname`</nobr> | `<dir>` | Name of the directory to run from and place the results in.  Default is hostname |
 | <nobr>`--retry_failed_tests`</nobr> | `0`/`1` | Retry detected failed tests if set to 1. Default: 1 |
 | <nobr>`--ansible_noise_level`</nobr> | `<level>` | Ansible output verbosity. Values: `normal` (standard),<br>`dense` (task names only), `silence` (nothing) |
 | <nobr>`--run_chronicler`</nobr> | - | After tests complete, run Chronicler (pip install<br>chronicler[opensearch]) to export to OpenSearch."
@@ -118,6 +119,7 @@
 | <nobr>`--create_only`</nobr> | - | Only perform VM creation and OS installation, then stop |
 | <nobr>`--terminate_cloud`</nobr> | `0`/`1` | Terminate (1) or leave running (0) cloud instance. Default: 1 (terminate) |
 | <nobr>`--create_attempts`</nobr> | `<n>` | Number of attempts to create instance with designated CPU type. Default: 5 |
+| <nobr>`--ibm_vpc_name`</nobr> | `<name>` | Reuse an existing VPC instead of creating a new one per run (IBM only). Default: create a new VPC each run |
 
 ### Spot Instances
 

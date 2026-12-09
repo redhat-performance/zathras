@@ -209,6 +209,9 @@ For multiple architectures, this is allowed"
 x86:ami-0fbec8a0a2beb6a71,arm64:ami-0cfa90ca3ebfc506e"
 Burden will select the right ami for the designated host."
 
+### --ibm_vpc_name \<name>
+(IBM only) Reuse an existing VPC instead of creating a new one per run. Default is to create a new VPC each run.
+
 ### --create_only
 Only do the VM creation and OS install action.
 
