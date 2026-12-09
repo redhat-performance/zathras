@@ -2,7 +2,7 @@ machine_type = "{{ config_info.host_or_cloud_inst }}"
 
 cloud_os_version = "{{ config_info.cloud_os_version }}"
 
-run_label = "{{ (config_info.user_running + '-' + config_info.run_label | lower() | replace('.', '-') | replace('_', '-') | replace('/', '-'))[:63] }}"
+run_label = "{{ (config_info.user_running | lower() + '-' + config_info.run_label | lower() | replace('.', '-') | replace('_', '-') | replace('/', '-'))[:63] }}"
 
 region = "{{ config_info.cloud_region }}"
 
@@ -23,8 +23,8 @@ vm_image = "{{ config_info.cloud_os_version }}"
 resource_group_id = "{{ resource_group_id.stdout }}"
 {% endif %}
 
-{% if config_info.vpc_name is defined and config_info.vpc_name != "" %}
-vpc_name = "{{ config_info.vpc_name }}"
+{% if config_info.ibm_vpc_name is defined and config_info.ibm_vpc_name != "" %}
+ibm_vpc_name = "{{ config_info.ibm_vpc_name }}"
 {% endif %}
 
 # Check "cloud_numb_networks", default value is "1" for both vars
@@ -35,3 +35,7 @@ network_count = {{ config_info.cloud_numb_networks }}
 vm_count = 1
 network_count = 0
 {% endif %}
+
+use_spot_instances = {{ "true" if config_info.spot_start_price != 0 else "false" }}
+
+{# User / Project and other generic cloud tags are appended via add_main_tf_vars #}
