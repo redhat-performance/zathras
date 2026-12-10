@@ -144,6 +144,7 @@ gl_cloud_placement=${value_not_set}
 gl_cloud_networks_sys="duplicate"
 gl_preflight=0
 gl_use_pcp="--use_pcp"
+gl_track_cost=0
 gl_reporting_sysname=""
 #
 # Global values
@@ -276,6 +277,17 @@ if [ $? -ne 0 ]; then
 	UTILS_DIR=${curdir}/$UTILS_DIR/utils
 else
 	UTILS_DIR=$UTILS_DIR/utils
+fi
+
+#
+# IBM cost subcommand: ./burden cost [--latest] [run-dir]
+#
+if [[ "${1}" == "cost" ]]; then
+	shift
+	python3 "${UTILS_DIR}/ibm_cost.py" "$@"
+	cost_rc=$?
+	rm -f "$gl_run_info"
+	exit $cost_rc
 fi
 
 #
@@ -2035,6 +2047,20 @@ create_ansible_options()
 		fi
 
 		#
+		# IBM cost tracking needs an hourly rate for instance_cost.
+		# Lookup failure is not fatal; the run continues with 0.
+		#
+		if [[ $gl_system_type == "ibm" ]] && [[ $gl_track_cost -eq 1 ]]; then
+			ibm_price=`timeout 20 python3 "${gl_top_dir}/bin/utils/ibm_instance_price" --hourly-only "$host_or_cloud_inst" "$gl_cloud_region" 2>/dev/null`
+			if [[ $? -ne 0 ]] || [[ -z "$ibm_price" ]]; then
+				echo "Warning: IBM catalog price lookup failed; instance_cost=0 (run continues)"
+				gl_base_cost=0
+			else
+				gl_base_cost=$ibm_price
+			fi
+		fi
+
+		#
 		# Build the run directory
 		#
 		test_index=0;
@@ -2118,6 +2144,7 @@ create_ansible_options()
 		echo "  "local_run_dir: $running_dir >> ansible_vars_main.yml
 		verify_system_type $gl_system_type
 		echo "  "system_type: $gl_system_type >> ansible_vars_main.yml
+		echo "  "track_cost: ${gl_track_cost} >> ansible_vars_main.yml
 		system_name=`parse_vmtype $create_host`
 		export_host_config_info=`echo "${system_name}" | sed "s/&/-/g"`
 		echo "  "host_config: $system_name >> ansible_vars_main.yml
@@ -3601,6 +3628,7 @@ usage()
 {
 	echo "Usage: $0"
 	echo "Version: "$version
+	echo "  cost [--latest] [--json] [--record] [run-dir]: IBM Cloud cost for a completed run"
 	echo "General options"
 	echo "  --ansible_noise_level <level>: How much information ansible is to output."
 	echo "    normal: standard ansible output"
@@ -3612,7 +3640,8 @@ usage()
 	echo "	--create_attempts: number of times we attempt to create an instance to get the"
 	echo "    designated cpu type"
 	echo "  --git_timeout: Number of seconds to timeout on git requests.  Default is 60"
-	echo "  --system_type <vendor>: aws, azure, gcp, or local"
+	echo "  --track_cost 0/1: IBM cost plugin (terraform apply→destroy). Isolated; failures never fail the run. Default 0"
+	echo "  --system_type <vendor>: aws, azure, gcp, ibm, or local"
 	echo "  --host_config <config options>: Specification of the system and configuration"
 	if [[ $1 -eq 1 ]]; then
 		echo "    If the --system_type option is local, then this is simply the system name"
@@ -3881,6 +3910,14 @@ set_general_value()
 			if [[ $gl_ibm_api_key == "" ]]; then
 				gl_ibm_api_key=$2
 			fi
+			shift_by=2
+		;;
+		--track_cost)
+			if [[ $2 != "0" ]] && [[ $2 != "1" ]]; then
+				cleanup_and_exit "$2 not valid value for --track_cost.  Valid values are 0 or 1" 1
+			fi
+			echo "$1 $2" >> $gl_cli_supplied_options
+			gl_track_cost=$2
 			shift_by=2
 		;;
 		--ignore_repo_errors)
@@ -4271,6 +4308,7 @@ grab_cli_data()
 		"selinux_state"
 		"system_type"
 		"terminate_cloud"
+		"track_cost"
 		"test_iter"
 		"tests"
 		"test_def_dir"

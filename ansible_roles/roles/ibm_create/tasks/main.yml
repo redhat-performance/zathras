@@ -90,11 +90,32 @@
   command: "date -u +%s"
   register: create_time_start
 
+#
+# Cost tracking is IBM only, so the hooks live here rather than in the
+# shared tf_create role.  tf_create fails the play when terraform apply
+# fails, so the after hook only runs on a successful apply.
+#
+- name: Cost plugin before terraform apply
+  include_role:
+    name: cost_track
+  vars:
+    cost_hook_event: before_apply
+  ignore_errors: true
+  when: (config_info.track_cost | default(0) | string) in ['1', 'true', 'yes']
+
 - name: IBM Cloud create instance
   include_role:
     name: tf_create
   vars:
     tf_var_file: "env.tfvars"
+
+- name: Cost plugin after terraform apply
+  include_role:
+    name: cost_track
+  vars:
+    cost_hook_event: after_apply
+  ignore_errors: true
+  when: (config_info.track_cost | default(0) | string) in ['1', 'true', 'yes']
 
 - name: Record ip addresses in ansible_run_vars.yml
   include_tasks: record_ip_info.yml
@@ -136,6 +157,17 @@
 - name: grab create end time
   command: "date -u +%s"
   register: create_time_end
+
+- name: Record instance lifecycle timestamps
+  blockinfile:
+    path: "{{ working_dir }}/instance_lifecycle"
+    create: yes
+    marker: "# {mark} IBM instance lifecycle"
+    block: |
+      create_start_unix={{ create_time_start.stdout }}
+      create_end_unix={{ create_time_end.stdout }}
+      runtime_source=ibm_lifecycle
+
 
 - name: Report creation time
   lineinfile:

@@ -11,6 +11,11 @@ variable "cloud_os_version" {
 variable "run_label" {
   description = "Label for this test run"
   type        = string
+
+  validation {
+    condition     = length("zathras_run_id:${var.run_label}") <= 128
+    error_message = "run_label must be 113 characters or fewer so the zathras_run_id tag stays within IBM's 128-character tag limit."
+  }
 }
 
 variable "region" {
