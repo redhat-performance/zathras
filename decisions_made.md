@@ -102,6 +102,38 @@ clear one-line description, so no change was needed there. The gap was in
 the README's step-by-step `## Usage` examples, which didn't show
 `--track_cost` alongside the other basic invocation patterns.
 
+## 8. Move the apply hooks out of `tf_create` entirely (supersedes part of #2)
+
+**Date:** 2026-12-10
+
+**Decision:** Deleted both `cost_track` includes from
+`tf_create/tasks/tf_apply.yml` and placed them in
+`ibm_create/tasks/main.yml`, around that role's `include_role: tf_create`
+call. `tf_apply.yml` is now byte identical to `main`.
+
+**Why:** Decision #2 gated the hooks with `system_type == 'ibm'` but left
+them inside the shared role. The reviewer's follow-up was that gating is
+not enough: `tf_create` is the generic terraform path for aws, azure, gcp
+and ibm, and IBM-only tasks should not live there at all.
+
+**Details:** The `system_type == 'ibm'` condition is gone because
+`ibm_create` only runs for IBM. The `tf_success | bool` condition on the
+after hook is gone because `tf_create` ends in `fail: "Terraform failure"`,
+which already stops `ibm_create` before the after hook is reached.
+`ibm_vpc_create` also includes `tf_create`, but no playbook includes
+`ibm_vpc_create` (it survives only in README comments), so the live IBM
+path stays fully covered.
+
+**Alternatives considered:** Adding generic `pre_apply_hook` /
+`post_apply_hook` variables to `tf_create` so any provider could extend it.
+Rejected as speculative: no other provider has cost tracking, and
+`ibm_create` already wraps the `tf_create` include, so no new mechanism was
+needed.
+
+**Still open:** `tf_delete/tasks/main.yml` keeps its two hooks. There is no
+IBM-specific destroy role, and `tf_delete` is included from eight call
+sites, so the same move is not available there.
+
 ---
 
 ## Flow: IBM cost tracking (after these fixes)
