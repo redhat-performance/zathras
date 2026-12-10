@@ -23,20 +23,20 @@ provider "ibm" {
 
 # Get the VPC
 data "ibm_is_vpc" "zathras_vpc" {
-  count = var.vpc_name != "" ? 1 : 0
-  name  = var.vpc_name
+  count = var.ibm_vpc_name != "" ? 1 : 0
+  name  = var.ibm_vpc_name
 }
 
 # Get or create VPC
 resource "ibm_is_vpc" "zathras_vpc" {
-  count          = var.vpc_name == "" ? 1 : 0
+  count          = var.ibm_vpc_name == "" ? 1 : 0
   name           = "${local.name_prefix}-vpc"
   resource_group = var.resource_group_id
   tags           = [var.User, var.Project]
 }
 
 locals {
-  vpc_id = var.vpc_name != "" ? data.ibm_is_vpc.zathras_vpc[0].id : ibm_is_vpc.zathras_vpc[0].id
+  vpc_id = var.ibm_vpc_name != "" ? data.ibm_is_vpc.zathras_vpc[0].id : ibm_is_vpc.zathras_vpc[0].id
   # IBM Cloud caps names at 63 chars. Longest pattern here is
   # "<run_label>-<suffix>-<machine_type>-private-subnet-<idx>": 9 (suffix) +
   # 20 (worst-case machine_type) + 16 ("-private-subnet-") + 2 (idx) = 47
@@ -61,11 +61,16 @@ resource "ibm_is_security_group" "zathras_sg" {
   resource_group = var.resource_group_id
 }
 
-# Security group rules - Allow all inbound
-resource "ibm_is_security_group_rule" "zathras_sg_rule_inbound_all" {
+# Security group rules - Allow inbound SSH only
+resource "ibm_is_security_group_rule" "zathras_sg_rule_inbound_ssh" {
   group     = ibm_is_security_group.zathras_sg.id
   direction = "inbound"
   remote    = "0.0.0.0/0"
+
+  tcp {
+    port_min = 22
+    port_max = 22
+  }
 }
 
 # Security group rules - Allow all outbound
