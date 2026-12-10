@@ -2030,18 +2030,27 @@ create_ansible_options()
 		gl_host_config_info=`echo ${create_host} | sed s/';'/_/g | sed s/'\['/_/g | sed s/'\]'/_/g`
 
 		#
-		# Instance hourly price. AWS uses ec2.shop; IBM uses Global Catalog.
-		# Do not call ec2.shop for non-AWS clouds.
+		# If we did not find spot pricing, check the config/spot_price for the instance type,
+		# and populate if required.
 		#
-		if [[ $gl_system_type == "aws" ]] && [[ $gl_spot_cap -eq 0 ]]; then
+		if [[ $gl_system_type != "local" ]] && [[ $gl_spot_cap -eq 0 ]]; then
 			echo No spot price designated, retrieving
-			worker=`curl -L ec2.shop?filter=$host_or_cloud_inst -H 'accept: json'`
+			worker=`curl -L ec2.shop?filter=$1 -H 'accept: json'`
 			if [[ $? -ne 0 ]]; then
-				cleanup_and_exit "Unable to retrieve base cost $host_or_cloud_inst" 1
+				cleanup_and_exit "Unable to retrieve base cost $1" 1
 			fi
-			gl_base_cost=`echo $worker | cut -d':' -f 8 | cut -d',' -f 1`
+			if [[ $gl_system_type == "aws" ]]; then
+				worker=`curl -L ec2.shop?filter=$host_or_cloud_inst -H 'accept: json'`
+				gl_base_cost=`echo $worker | cut -d':' -f 8 | cut -d',' -f 1`
+			fi
 			retrieve_spot_from_config $host_or_cloud_inst
-		elif [[ $gl_system_type == "ibm" ]] && [[ $gl_track_cost -eq 1 ]]; then
+		fi
+
+		#
+		# IBM cost tracking needs an hourly rate for instance_cost.
+		# Lookup failure is not fatal; the run continues with 0.
+		#
+		if [[ $gl_system_type == "ibm" ]] && [[ $gl_track_cost -eq 1 ]]; then
 			ibm_price=`timeout 20 python3 "${gl_top_dir}/bin/utils/ibm_instance_price" --hourly-only "$host_or_cloud_inst" "$gl_cloud_region" 2>/dev/null`
 			if [[ $? -ne 0 ]] || [[ -z "$ibm_price" ]]; then
 				echo "Warning: IBM catalog price lookup failed; instance_cost=0 (run continues)"
