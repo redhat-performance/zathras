@@ -145,6 +145,7 @@ gl_cloud_networks_sys="duplicate"
 gl_preflight=0
 gl_use_pcp="--use_pcp"
 gl_track_cost=0
+gl_reporting_sysname=""
 #
 # Global values
 #   gl_sys_file: sysctl files to use.
@@ -190,8 +191,10 @@ gl_selinux_level="enforcing"
 gl_selinux_state=$value_not_set
 gl_selinux_state_set=0
 gl_ibm_api_key=""
+gl_ibm_vpc_name=""
 gl_ssh_key_file=""
 gl_ssh_pub_key_file=""
+gl_ssh_port=""
 gl_show_os_versions=0;
 gl_test_def_file=""
 gl_test_def_dir="${gl_top_dir}/config"
@@ -1076,11 +1079,16 @@ set_region_zone_defaults()
 		gl_cloud_region_zone=`gcloud config list compute/zone --quiet | grep zone | awk '{ print $3 }'`
 	elif [[ $gl_system_type == "ibm" ]]; then
 		worker=$(ibmcloud target --output json)
-		if [ $? -eq 1 ] || [ -z "$gl_cloud_region" ]; then
-			echo "Warning: Unable to retrieve IBM Cloud region, using default us-south"
+		if [ $? -eq 1 ]; then
+			echo "Warning: Unable to retrieve IBM Cloud target, using default region us-south"
 			gl_cloud_region="us-south"
+		else
+			gl_cloud_region=$(echo $worker | jq -r '.region.name // empty' 2>/dev/null)
+			if [ -z "$gl_cloud_region" ] || [ "$gl_cloud_region" == "null" ]; then
+				echo "Warning: Unable to determine IBM Cloud region, using default us-south"
+				gl_cloud_region="us-south"
+			fi
 		fi
-		gl_cloud_region=$(echo $worker | jq -r '.region.name' 2>/dev/null)
 		obtain_zone
 	fi
 }
@@ -1536,7 +1544,7 @@ aws_specific_os_version()
 		else
 			ami_check=$ami
 		fi
-		ami_value=`aws ec2 describe-images --query 'sort_by(Images, &CreationDate)[*].[CreationDate,Name,ImageId]' --filters "$filter" --output table | grep -E "${start_date}|${end_date}" | grep "${ami_check}"`
+		ami_value=`aws ec2 describe-images --query 'sort_by(Images, &CreationDate)[*].[CreationDate,Name,ImageId,Architecture]' --filters "$filter" --output table | grep -E "${start_date}|${end_date}" | grep "${ami_check}"`
 		if [[ $ami_value == "" ]]; then
 			get_cloud_acct_id
 			ami_value=`aws ec2 describe-images --owners $gl_cloud_acct_id | grep IMAGES | grep $ami_check`
@@ -1613,22 +1621,23 @@ retrieve_spot_from_config()
 			gl_spot_cap=$gl_base_cost
 			#
 			# We will default to 5 intervals
-			# 
+			#
 			gl_spot_increment=`echo "scale=2;((($gl_spot_cap - $gl_spot_price)*1.5)/5.00)" | bc`
 
 		elif [[ $gl_system_type == "gcp" ]]; then
 		  echo "spot prices not to be provided in case of gcp."
+		elif [[ $gl_system_type == "azure" ]]; then
+			gl_spot_price=1
+		elif [[ $gl_system_type == "ibm" ]]; then
+			gl_spot_price=1
 		else
-			if [[ $gl_system_type != "azure" ]]; then
-				spot_string=`grep $1 ${gl_test_def_dir}/spot_price.cfg`
-				if [[ $? -ne 0 ]]; then
-					cleanup_and_exit "Error: no spot information present for $1" 1
-				fi
-				gl_spot_price=`echo ${spot_string} | cut -d':' -f2`
-				gl_spot_increment=`echo ${spot_string} | cut -d':' -f3`
-				gl_spot_cap=`echo ${spot_string} | cut -d':' -f4`
+			spot_string=`grep $1 ${gl_test_def_dir}/spot_price.cfg`
+			if [[ $? -ne 0 ]]; then
+				cleanup_and_exit "Error: no spot information present for $1" 1
 			fi
-
+			gl_spot_price=`echo ${spot_string} | cut -d':' -f2`
+			gl_spot_increment=`echo ${spot_string} | cut -d':' -f3`
+			gl_spot_cap=`echo ${spot_string} | cut -d':' -f4`
 		fi
 	fi
 }
@@ -2050,10 +2059,13 @@ create_ansible_options()
 		# Azure, we have a limit on resource group name, need the test_index.
 		#
 		gl_lock_exclusive $gl_lock_multi gl_have_locked_multi 4
+		if [[ $gl_reporting_sysname == "" ]]; then
+			gl_reporting_sysname=${host_or_cloud_inst}
+		fi
 		if [[ $gl_system_type == "azure" ]]; then
-			run_dir=${gl_run_prefix}/${gl_os_vendor}/${gl_system_type}/${test_index}_${host_or_cloud_inst}
+			run_dir=${gl_run_prefix}/${gl_os_vendor}/${gl_system_type}/${test_index}_${gl_reporting_sysname}
 		else
-			run_dir=${gl_run_prefix}/${gl_os_vendor}/${gl_system_type}/${host_or_cloud_inst}_${test_index}
+			run_dir=${gl_run_prefix}/${gl_os_vendor}/${gl_system_type}/${gl_reporting_sysname}_${test_index}
 		fi
 		#
 		# Create the working directory and cd to it.  Without this, we will only be able
@@ -2065,9 +2077,9 @@ create_ansible_options()
 		do
 			let "test_index=$test_index+1"
 			if [[ $gl_system_type == "azure" ]]; then
-				run_dir=${gl_run_prefix}/${gl_os_vendor}/${gl_system_type}/${test_index}_${host_or_cloud_inst}
+				run_dir=${gl_run_prefix}/${gl_os_vendor}/${gl_system_type}/${test_index}_${gl_reporting_sysname}
 			else
-				run_dir=${gl_run_prefix}/${gl_os_vendor}/${gl_system_type}/${host_or_cloud_inst}_${test_index}
+				run_dir=${gl_run_prefix}/${gl_os_vendor}/${gl_system_type}/${gl_reporting_sysname}_${test_index}
 			fi
 			stat $run_dir > /dev/null 2>&1
 			rc=$?
@@ -2220,6 +2232,10 @@ create_ansible_options()
 		else
 			echo "  ssh_pub_key: ${gl_ssh_pub_key_file}" >> ansible_vars_main.yml
 		fi
+		if [[ -n "$gl_ssh_port" ]]; then
+			echo "  ssh_port: ${gl_ssh_port}" >> ansible_vars_main.yml
+		fi
+		echo "  ibm_vpc_name: \"${gl_ibm_vpc_name}\"" >> ansible_vars_main.yml
 		#
 		# local system type, user is expected to be root. cloud systems are expected
 		# to be non-root. Note: user_parent_home_dir is set after set_user_name
@@ -2691,6 +2707,22 @@ verify_ssh_key_file()
 	fi
 }
 
+number_error()
+{
+	if [[ ! "$1" =~ ^[0-9]+$ ]]; then
+		cleanup_and_exit "Error $1 is not a valid value for $2, expected a number." 1
+	fi
+}
+
+verify_ssh_port()
+{
+	number_error $1 "ssh_port"
+
+	if [[ "$gl_system_type" != "local" ]] && [[ "$gl_system_type" != "" ]]; then
+		cleanup_and_exit "Error $gl_system_type is not supported with --ssh_port, only local systems are supported" 1
+	fi
+}
+
 #
 #  Verify that the test def file is present.
 #
@@ -2734,6 +2766,10 @@ verify_system_type()
 	done
 	if [[ $sys_type_found -eq 0 ]]; then
 		cleanup_and_exit "Error: $1, is an unrecognized system type.  Valid system types are designated via --system_type.  Valid system types are $gl_valid_system_types" 1
+	fi
+
+	if [[ "$gl_ssh_port" != "" ]] && [[ "$1" != "local" ]]; then
+		cleanup_and_exit "Error $gl_system_type is not supported with --ssh_port, only local systems are supported" 1
 	fi
 }
 
@@ -3683,6 +3719,7 @@ usage()
 	echo "    used by the wrappers.  Default is 1."
 	echo "  --persistent_log: enable persistent logging"
 	echo "  --preflight_check: Performs various checks on the scenario file, and Zathras and then exits"
+	echo "  --reporting_sysname: Name of the directory to run from and place the results in.  Default is hostname"
 	echo "  --results_prefix <prefix>: Run directory prefix"
 	echo "  --retry_failed_tests 0/1>: Indicates to retry any detected failed tests if set to 1 (1 is the default)."
 	echo "  --run_chronicler: After tests complete, run Chronicler (pip install chronicler[opensearch]) to export to OpenSearch."
@@ -3699,6 +3736,7 @@ usage()
 	echo "  --selinux_state: disabled/enabled"
 	echo "  --ssh_key_file: Designates the ssh private key file we are to use."
 	echo "  --ssh_pub_key_file: Designates the ssh public key file we are to use."
+	echo "  --ssh_port: Designates the ssh port to use, default is to use SSH config to determine what port to use"
 	echo "  --show_os_versions: given the cloud type, and OS vendor, show the available os versions"
 	echo "  --show_tests:  list the available test as defined in config/test_defs.yml"
 	echo "  --skip_test_version_check:  Skip the initial check of test wrapper versions and just use what we have"
@@ -3765,6 +3803,8 @@ usage()
 	echo "      Default is to terminate"
 	echo "  --use_spot 0/1: uses spot pricing based on the contents of config/spot_price.cfg.  Default is not"
 	echo "      to use spot_pricing"
+	echo "  --ibm_vpc_name <name>: (IBM only) reuse an existing VPC instead of creating a new one per run."
+	echo "      Default is to create a new VPC each run."
 	cleanup_and_exit "" 1
 }
 
@@ -3961,6 +4001,11 @@ set_general_value()
 			echo "$1" >> $gl_cli_supplied_options
 			shift_by=1
 		;;
+		--reporting_sysname)
+			gl_reporting_sysname=$2
+			echo "${1} $gl_reporting_sysname" >> $gl_cli_supplied_options
+			shift_by=2
+		;;
 		--results_prefix)
 			if [[ $gl_run_prefix == "" ]]; then
 				gl_run_prefix=$2
@@ -4050,6 +4095,14 @@ set_general_value()
 			fi
 			shift_by=2
 		;;
+		--ssh_port)
+			if [[ $gl_ssh_port == "" ]]; then
+				echo "$1 $2" >> $gl_cli_supplied_options
+				gl_ssh_port=$2
+				verify_data verify_ssh_port $gl_ssh_port
+			fi
+			shift_by=2
+		;;
 		--system_type)
 			if [[ $gl_system_type == "" ]]; then
 				echo "$1 $2" >> $gl_cli_supplied_options
@@ -4064,6 +4117,13 @@ set_general_value()
 				gl_cloud_terminate_instance=$2
 				verify_data verify_terminate_value $2
 				gl_cloud_terminate_instance_set=1
+			fi
+			shift_by=2
+		;;
+		--ibm_vpc_name)
+			if [[ $gl_ibm_vpc_name == "" ]]; then
+				echo "$1 $2" >> $gl_cli_supplied_options
+				gl_ibm_vpc_name=$2
 			fi
 			shift_by=2
 		;;
@@ -4217,6 +4277,7 @@ grab_cli_data()
 		"gl_total_sys_file"
 		"host_config"
 		"ibm_api_key"
+		"ibm_vpc_name"
 		"individ_vars"
 		"java_version"
 		"kit_upload_directory"
@@ -4224,12 +4285,14 @@ grab_cli_data()
 		"mode"
 		"os_vendor"
 		"package_name"
+		"reporting_sysname"
 		"results_prefix"
 		"retry_failed_tests"
 		"run_file"
 		"scenario"
 		"ssh_key_file"
 		"ssh_pub_key_file"
+		"ssh_port"
 		"tuned_profiles"
 		"scenario_vars"
 		"selinux_level"

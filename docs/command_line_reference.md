@@ -132,6 +132,11 @@ Designates the ssh private key file we are to use.
 
 ### --ssh_pub_key_file
 Designates the ssh public key file we are to use. Optional — if not set, only the private key specified by --ssh_key_file is used.
+
+### --ssh_port
+Specifies what port to use to SSH to the remote system.  This is only supported
+on local system types.  If not provided, then it defaults to whatever SSH will use
+according to it's configuration file.
  
 ### --show_os_versions
 Given the cloud type and OS vendor, show the available operating system versions.
@@ -203,6 +208,9 @@ Image of the OS to install (example aws aminumber)
 For multiple architectures, this is allowed"
 x86:ami-0fbec8a0a2beb6a71,arm64:ami-0cfa90ca3ebfc506e"
 Burden will select the right ami for the designated host."
+
+### --ibm_vpc_name \<name>
+(IBM only) Reuse an existing VPC instead of creating a new one per run. Default is to create a new VPC each run.
 
 ### --create_only
 Only do the VM creation and OS install action.
