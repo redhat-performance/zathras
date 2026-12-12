@@ -1,3 +1,11 @@
+---
+name: Bug report
+about: Something isn't working right
+title: ''
+labels: ''
+assignees: ''
+
+---
 # The problem
 Write a short summary about what the reported problem/enhancement is.
 
