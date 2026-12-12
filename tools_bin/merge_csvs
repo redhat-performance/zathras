@@ -1,0 +1,1356 @@
+#!/bin/bash
+
+#
+# Only one warning not hundreds
+#
+fio_warning=0
+stress_ng_warning=0
+uperf_warning=0
+
+top_dir=$(pwd)
+results_dir=""
+tests="auto_hpl coremark coremark_pro fio hammerdb_mariadb hammerdb_postgres hammerdb_mssql pig passmark pyperf phoronix_stress-ng phoronix_cockroach phoronix_nginx phoronix_phpbench phoronix_redis phoronix_sqlite phoronix_openssl specjbb speccpu2017 streams uperf"
+
+labels=""
+removal_list=""
+declare -a rfile_list
+declare -a results_list
+declare -a release_name
+declare -A test_definitions
+only_retrieve=0
+#
+# Defined gcp arm systems
+#
+gcp_arm_hosts="c4a n4a a5x a4x"
+retrieve_results=""
+#
+# Set up auto calling of information, saves a massive amount of if statements.
+#
+# Fields
+#
+# Field 1: function reducing data
+# Field 2: Test name
+# Field 3: csv header.
+#
+# For functions that are not report_on_grep_value
+# Field 4: Line grepping for.
+# Field 5: Field index of the results in the existing csv file.
+#
+# For all other functions
+# Field 4: Field index of the results in the existing csv file.
+#
+test_definitions[auto_hpl]="report_on_grep_value,auto_hpl,GFLOPS,WR12R2R4,7"
+test_definitions[coremark_pro]="report_on_grep_value,coremark_pro,Score,Score,2"
+test_definitions[coremark]="report_on_avg_value,coremark,Iters/sec,3"
+test_definitions[hammerdb_mariadb]="report_on_max_value,hammerdb_mariadb,TPMs,2"
+test_definitions[hammerdb_postgres]="report_on_max_value,hammerdb_postgres,TPMs,2"
+test_definitions[hammerdb_mssql]="report_on_max_value,hammerdb_mssql,TPMs,2"
+test_definitions[passmark]="report_on_geomean_value,passmark,Geomean,2"
+test_definitions[phoronix_cockroach]="report_on_geomean_value,ph_cockroach,Geomean,3"
+test_definitions[phoronix_openssl]="report_on_geomean_value,ph_openssl,Geomean,2"
+test_definitions[phoronix_nginx]="report_on_geomean_value,ph_nginx,Geomean,2"
+test_definitions[phoronix_redis]="report_on_geomean_value,ph_redis,Geomean,3"
+test_definitions[phoronix_phpbench]="report_on_max_value,ph_phpbench,Average,1"
+test_definitions[phoronix_sqlite]="report_on_max_value,sqlite,Max,2"
+test_definitions[pig]="report_on_max_value,pig,Max Val,2"
+test_definitions[pyperf]="add_pyperf,pyperf,Geomean,2"
+test_definitions[specjbb]="report_on_max_value,specjbb,Max BOPs,2"
+
+sys_list=$(mktemp /tmp/reduce.XXXXX)
+test_present=$(mktemp /tmp/reduce.XXXXX)
+zip_list=$(mktemp /tmp/reduce.XXXXX)
+zip_files=$(mktemp /tmp/reduce.XXXXX)
+file_list=$(mktemp /tmp/reduce.XXXXX)
+worker=$(mktemp /tmp/reduce.XXXXX)
+
+results_directories=""
+merged_results_area=`pwd`
+csv_file_use=""
+cloud_type=""
+
+host_type=""
+
+set_host_type()
+{
+	grep -q "/aws/" ${1}
+	if [[ $? -eq 0 ]]; then
+		host_type="aws"
+		return
+	fi
+	grep -q "/azure/" $1
+	if [[ $? -eq 0 ]]; then
+		host_type=azure
+		return
+	fi
+	grep -q "/gcp/" $1
+	if [[ $? -eq 0 ]]; then
+		host_type=gcp
+		return
+	fi
+	#
+	# Assumption is local system
+	#
+	host_type=local
+}
+
+#
+# Copy results section
+#
+copy_results_to_working_location()
+{
+	dir=${1}
+	results_name=${2}
+	if [[ ! -d $merged_results_area ]]; then
+		mkdir -p $merged_results_area
+		if [[ $? -ne 0 ]]; then
+			echo Error, unable to create directory $merged_results_area
+			exit 1
+		fi
+	fi
+	#
+	# Get the number of fields in the prelim directory.
+	#
+	field_index=$(echo "$dir" | awk -F'/' '{print NF}')
+	#
+	# Ok, we want a list of the system directories we want to copy.
+	#
+	set_host_type csv_file_list_${results_name}
+
+	line_check=$(head -1 csv_file_list_${results_name})
+	if [[ $host_type == "aws" ]]; then
+		#
+		# Add in the fields in front now.
+		#
+		let "end_field=${field_index}+4"
+		let "field_index=${field_index}+1"
+	elif [[ $host_type == "azure" ]]; then
+		#
+		# Add in the fields in front now.
+		#
+		let "end_field=${field_index}+5"
+	elif [[ $host_type == "gcp" ]]; then
+		let "end_field=${field_index}+5"
+	elif [[ $host_type == "local" ]]; then
+		let "end_field=${field_index}+5"
+	else
+		echo Unknown host type.
+		exit 1
+	fi
+	# data goes to $merged_results_area
+	dir_location=$merged_results_area
+	dir_to_sys=$(cut -d'/' -f ${field_index}-${end_field} csv_file_list_${results_name} | sort -u)
+	for dir_area in $dir_to_sys; do
+		sys_use=$(echo $dir_area | rev | cut -d'/' -f 1| rev)
+		grep "/${sys_use}/" csv_file_list_${results_name} > copy1
+		full_dir=${merged_results_area}/${results_name}/$dir_area
+		rm -rf $full_dir
+		mkdir -p ${full_dir}
+		while IFS= read -r cfile
+		do
+			if [[ $cfile  == *"specjbb"* ]]; then
+				#
+				# Need to handle multiple numa nodes.
+				#
+				numa_nodes=$(echo $cfile | rev | cut -d'/' -f3 | cut -d'_' -f2 | rev)
+				mkdir -p $full_dir
+				cp $cfile $full_dir/results_specjbb_numa_${numa_nodes}.csv
+			else 
+				mkdir -p $full_dir
+				cp $cfile $full_dir
+			fi
+		done < "copy1"
+	done
+}
+
+#
+# Locate all results section
+#
+create_sys_list()
+{
+	grep -q "/aws/" $zip_files
+	if [[ $? -eq 0 ]]; then
+		host_type=aws
+		cat $zip_files | rev | cut -d'/' -f2 | cut -d'_' -f2- | rev | sort -u > $sys_list
+		return
+	fi
+	grep -q "/azure/" $zip_files
+	if [[ $? -eq 0 ]]; then
+		host_type=azure
+		cat $zip_files | rev | cut -d'/' -f2 | rev | cut -d'_' -f2- | sort -u > $sys_list
+		return
+	fi
+	grep -q "/gcp/" $zip_files
+	if [[ $? -eq 0 ]]; then
+		host_type=gcp
+		cat $zip_files | rev | cut -d'/' -f2 | rev | cut -d'_' -f2- | sort -u > $sys_list
+		return
+	fi
+	grep -q "/local/" $zip_files
+	if [[ $? -eq 0 ]]; then
+		host_type=local
+		cat $zip_files | rev | cut -d'/' -f2 | cut -d'_' -f1 | rev | sort -u > $sys_list
+		return
+	fi
+	echo unsupported type.
+}
+
+obtain_zip_files()
+{
+	dir_checking=$1
+	if [[ ! -d $dir_checking ]]; then
+		echo Error $2/$dir_checking is not a directory.
+		exit 1
+	fi
+	find $dir_checking -print | grep result | grep zip > $zip_files
+	create_sys_list
+	cat $zip_files | rev | cut -d'/' -f 1 | cut -d'.' -f 2- | rev | cut -d'_' -f2- | sort -u > $test_present
+
+	while IFS= read -r host
+	do
+		#
+		# Get the list of results for the host.
+		#
+		if [[ $host_type == "aws" ]]; then
+			grep ${host}_ $zip_files > $worker
+		elif [[ $host_type == "azure" ]]; then
+			grep ${host} $zip_files > $worker
+		elif [[ $host_type == "gcp" ]]; then
+			grep ${host} $zip_files > $worker
+		elif [[ $host_type == "local" ]]; then
+			grep ${host} $zip_files > $worker
+		else
+			echo unknown sys type
+			continue
+		fi
+		results_found=0
+		while IFS= read -r test_name
+		do
+			test_results=""
+			grep "results_*${test_name}.zip$" $worker > $file_list
+			lines=$(wc -l < $file_list)
+	
+			if [[ $lines -eq 0 ]]; then
+				if [[ $test_name == "linpack" ]]; then
+					#
+					#  check for arm in aws environment.
+					#
+					if  [[ $host_type == "aws" ]] && [[ $host == *"g."* ]]; then
+						continue
+					fi
+					#
+					#  check for arm in azure environment.
+					#
+					if  [[ $host_type == "azure" ]]; then
+						if [[ $host == *"as"* ]] || [[ $host == *"ps"* ]]; then
+							continue
+						fi
+					fi
+					#
+					#  check for arm in gcp environment.
+					#
+					if  [[ $host_type == "gcp" ]]; then
+						arm=0
+						for ctype in $gcp_arm_hosts; do
+							if [[ $host == *$ctype ]]; then
+								arm=1
+								break
+							fi
+						done
+						if [[ $arm -eq 1 ]]; then
+							continue
+						fi
+					fi
+					#
+					# No way to know for local.
+					#
+				fi
+				echo $host $test_name >> missing
+				continue
+			fi
+			if [[ $lines -eq 1 ]]; then
+				test_results=`cat $file_list`
+			else
+				#
+				# We want the last test executed.
+				#
+				test_list=""
+				while IFS= read -r results
+				do
+					test_list="${test_list} ${results}"
+				done < "${file_list}"
+				test_results=$(ls -rt ${test_list} | tail -1)
+			fi
+			echo $test_results >> ${zip_list}
+		done < "${test_present}"
+	done < "${sys_list}"
+	rm -f ${sys_list} ${test_present} ${file_list} ${zip_files} ${worker}
+}
+
+
+generate_csv_list()
+{
+	out_file=csv_file_list_${1}
+	csv_file_use=${out_file}
+	wdir=${2}
+	#
+	# We know have the list of results zips to use
+	# 1) Go to the directory
+	# 2) Unzip the results
+	# 3) Untar the results, snag the csv files and handle accordingly.
+	#
+	while IFS= read -r rfile
+	do
+		zfile=$(echo $rfile | rev | cut -d'/' -f 1 | rev)
+		rdir=$(echo $rfile | rev | cut -d'/' -f 2- | rev)
+		pushd $rdir > /dev/null
+		tar_file=$(unzip -o  $zfile  | grep tar | cut -d':' -f 2)
+		csv_files=$(tar xvf $tar_file | grep csv)
+		for cfile in $csv_files; do
+			if [[ $cfile == *"speccpu2017"* ]]; then
+				if [[ $cfile == *"refrate.results"* ]]; then
+					echo ${rdir}/$cfile >> ${top_dir}/$out_file
+				fi
+				continue
+			fi
+			if [[ $cfile == *"auto_hpl_"* ]]; then
+				if [[ $cfile == *"results_auto_hpl.csv"*  ]]; then
+					echo ${rdir}/$cfile >> ${top_dir}/$out_file
+				fi
+				continue
+			fi
+			if [[ $cfile == *"fio"* ]]; then
+				if [[ $cfile != *"results_fio.csv"* ]]; then
+					continue
+				fi
+			fi
+			echo ${rdir}/$cfile >> ${top_dir}/$out_file
+		done
+		popd > /dev/null
+	done < "${zip_list}"
+	rm -f ${zip_list}
+}
+
+#
+# Reads a list of system size names (one per line) and splits them into two
+# files based on their numeric size:
+#   - file1: systems smaller than 64
+#   - file2: systems 64 or larger
+#
+# The "size" is the first run of digits found in each name, e.g.
+#   Standard_D16ps_v5  -> 16
+#   Standard_D192ds_v7 -> 192
+#
+
+sort_azure()
+{
+
+	input=$1
+	file1=small_sys
+	file2=large_sys
+	THRESHOLD=64
+
+	if [[ ! -r "$input" ]]; then
+		echo "Error: cannot read input file '$input'" >&2
+		exit 1
+	fi
+
+# Start with empty output files.
+	: > "$file1"
+	: > "$file2"
+
+	lineno=0
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		lineno=$((lineno + 1))
+
+		# Skip blank lines.
+		[[ -z "${line//[[:space:]]/}" ]] && continue
+
+		# Extract the first run of digits as the size.
+		size="$(printf '%s\n' "$line" | grep -oE '[0-9]+' | head -n1)"
+
+		if [[ -z "$size" ]]; then
+			echo "Warning: no size found on line $lineno: '$line' (skipped)" >&2
+			continue
+		fi
+
+		# Prefix each line with its size so we can sort numerically afterwards.
+		if (( size < THRESHOLD )); then
+			printf '%s\t%s\n' "$size" "$line" >> "$file1"
+		else
+			printf '%s\t%s\n' "$size" "$line" >> "$file2"
+		fi
+	done < "$input"
+
+	# Sort each file by size (smallest first), then drop the size prefix.
+	for f in "$file1" "$file2"; do
+		sort -n -k1,1 "$f" | cut -f2- > "$f.tmp"
+		mv "$f.tmp" "$f"
+	done
+}
+
+sort_gcp()
+{
+
+	input=$1
+	file1=small_sys
+	file2=large_sys
+	THRESHOLD=64
+
+	if [[ ! -r "$input" ]]; then
+		echo "Error: cannot read input file '$input'" >&2
+		exit 1
+	fi
+
+# Start with empty output files.
+	: > "$file1"
+	: > "$file2"
+
+	lineno=0
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		lineno=$((lineno + 1))
+
+		# Skip blank lines.
+		[[ -z "${line//[[:space:]]/}" ]] && continue
+
+		# Extract the first run of digits as the size.
+		size=$(echo $line | cut -d_ -f 1 | cut -d'-' -f 3)
+		
+		if [[ -z "$size" ]]; then
+			echo "Warning: no size found on line $lineno: '$line' (skipped)" >&2
+			continue
+		fi
+
+		# Prefix each line with its size so we can sort numerically afterwards.
+		if (( $size < THRESHOLD )); then
+			printf '%s\t%s\n' "$size" "$line" >> "$file1"
+		else
+			printf '%s\t%s\n' "$size" "$line" >> "$file2"
+		fi
+	done < "$input"
+
+	# Sort each file by size (smallest first), then drop the size prefix.
+	for f in "$file1" "$file2"; do
+		sort -n -k1,1 "$f" | cut -f2- > "$f.tmp"
+		mv "$f.tmp" "$f"
+	done
+}
+
+sys_file_create()
+{
+	line=$(head -1 $1 | sed "s/\// /g")
+	sys_field=""
+	#
+	# Try aws
+	#
+	field_index=$(echo $line | awk '{ for (i=1; i<=NF; i++) if ($i == "aws") print i }')
+	if [[ $field_index -ne 0 ]]; then
+		sys_field="1"
+		cloud_type="aws"
+	fi
+	if [[ $field_index -eq 0 ]]; then
+		cloud_type="azure"
+		sys_field="2-"
+		field_index=$(echo $line | awk '{ for (i=1; i<=NF; i++) if ($i == "azure") print i }')
+	fi
+	if [[ $field_index -eq 0 ]]; then
+		cloud_type="gcp"
+		sys_field="1"
+		field_index=$(echo $line | awk '{ for (i=1; i<=NF; i++) if ($i == "gcp") print i }')
+	fi
+	if [[ field_index -eq 0 ]]; then
+		cloud_type="local"
+		sys_field=1
+		field_index=$(echo $line | awk '{ for (i=1; i<=NF; i++) if ($i == "local") print i }')
+	fi
+	if [[ field_index -eq 0 ]]; then
+		echo unknown type.
+		exit 1
+	fi
+
+	# Account for first field, expect full path.
+	#
+	let "field_index=$field_index+2"
+
+	cut -d'/' -f $field_index $1 | cut -d'_' -f ${sys_field} | sort -u > worker
+
+	if [[ $cloud_type == "aws" ]]; then
+		awk '{n=$0; sub(/.*\./,"",n); sub(/xlarge$/,"",n); if(n=="") n=1; if(n+0 < 16) print}' worker | sort -t '.' -k  1,1 -k 2,2n > small_sys
+		awk '{n=$0; sub(/.*\./,"",n); sub(/xlarge$/,"",n); if(n=="") n=1; if(n+0 > 15) print}' worker | sort -t '.' -k  1,1 -k 2,2n > large_sys
+	elif [[ $cloud_type == "azure" ]]; then
+		sort_azure worker
+	elif [[ $cloud_type == "gcp" ]]; then
+		sort_gcp worker
+	elif [[ $cloud_type != "local" ]]; then
+		echo Unknown cloud $cloud_type
+		exit 1
+	fi
+}
+
+retrieve_results_data()
+{
+	run_list=$(echo $1 | sed "s/,/ /g")
+
+	#
+	# General section. Remove any existing csv files
+	#
+	rm -f csv_file_list*
+	#
+	# Generate list of tests for each system, report on missing tests.
+	#
+	separ=""
+	for data_worker in $run_list; do
+		dir=$(echo $data_worker | cut -d: -f 1)
+		if [[ ! -d $dir ]]; then
+			echo "Error $dir is not a directory"
+			exit 1
+		fi
+		results_name=$(echo $data_worker | cut -d: -f 2)
+		labels="${labels}${separ}${results_name}"
+		separ=" "
+		pushd $dir > /dev/null
+		obtain_zip_files $dir
+		generate_csv_list $results_name $dir
+		results_directories="$results_dir"
+		popd > /dev/null
+	done
+	results_directories="${results_dir}"
+	#
+	# Copy the results files to the working area and generate the merge files.
+	#
+	if [[ $merged_results_area != "" ]]; then
+		work_with=$(echo $results_directories | sed "s/,/ /g")
+		for work_str in $work_with; do
+			wdir=$(echo $work_str | cut -d: -f 1)
+			results_name=$(echo $work_str | cut -d: -f 2)
+			removal_list=${results_name}" "${removal_list}
+			copy_results_to_working_location $wdir $results_name
+		done
+		#
+		# Organize the systems.
+		#
+		sys_file_create $out_file
+	fi
+
+	if [[ $sys_grouping_files == "" ]]; then
+		sys_grouping_files="small_sys,large_sys"
+	fi
+}
+
+verify_sys_grouping()
+{
+	if [[ $sys_grouping_files != "all" ]]; then
+		for sys in $sys_grouping_files; do
+			if [[ ! -f $sys ]]; then
+				echo Error: $sys grouping file does not exists.
+				exit 1
+			fi
+		done
+	else
+		sys_type=$(find . -print | grep "\.csv" | cut -d'/' -f4 | sort -u)
+		pwd
+		rm -f all_temp
+		for rel in "${release_name[@]}"; do
+			if [[ $sys_type == "aws" ]] || [[ $sys_type == "local" ]] || [[ $sys_type == "gcp" ]]; then
+				find $rel | grep -E "csv" | cut -d'/' -f 4 | rev | cut -d_ -f2- | rev | sort -u >> all_temp
+			elif [[ $sys_type == "azure" ]]; then
+				find $rel | grep -E "csv" | cut -d'/' -f 4 | cut -d_ -f2- | sort -u >> all_temp
+			else
+				echo $sys_type Need to update pulling system name
+				exit 1
+			fi
+		done
+		sort -u all_temp > all
+		rm -f all_temp
+	fi
+}
+
+locate_results()
+{
+	rm -f csv_file_list*sys
+	for sys_size in $sys_grouping_files; do
+		while IFS= read -r sys
+		do
+			for rdir in $labels; do
+#
+# Changed from grep ${sys} csv_file_list_${rdir}
+#
+				grep "${sys}/" csv_file_list_${rdir} >> csv_file_list_${rdir}_${sys_size}
+			done
+		done < $sys_size
+	done
+	rm -f $sys_list $test_present $zip_list $zip_files $file_list $worker
+}
+
+max_in_line()
+{
+	max_value=0
+
+	working=$( echo "${1}" | sed "s/,/ /g" )
+
+	for field in $working;
+	do
+		if [[ $field =~ ^-?[0-9]+([.][0-9]+)?$ ]]; then
+			if awk "BEGIN {exit !($field > $max_value)}"; then
+				max_value=$field
+			fi
+		fi
+	done
+	echo $max_value
+}
+geomean()
+{
+	stdfile=$(mktemp /tmp/reduce.XXXXX)
+	if [[ ! -f $1 ]]; then
+		echo ""
+	else
+		grep -v ^# $1 | cut -d',' -f $2 | grep ^[.0-9]. >> $stdfile
+		awk '$1 > 0 { sum += log($1); count++ } END { if (count > 0) print exp(sum / count) }' $stdfile
+	fi
+	rm -f $stdfile
+}
+ 
+max()
+{
+	#
+	# Streams have multiples, treat as such.
+	#
+	rm -f tmp
+	for file in ${1}; do
+		cut -d',' -f ${2} ${file} | grep -v "^#" | grep -v "[[:alpha:]]" | grep -v " " | sort -n | tail -1 >> tmp
+	done
+	if [[ -f tmp ]]; then
+		val=$( sort -n tmp | tail -1 )
+		rm -f tmp
+		echo $val
+	else
+		echo -1
+	fi
+}
+
+average()
+{
+	data=$1
+	index=$2
+	count=0
+	value=0
+	error=0
+	while IFS= read -r line
+	do
+		val=$( echo $line | cut -d, -f 1 )
+		if [[ $val =~ ^[0-9]+$ ]]; then
+			let "count=$count+1"
+			res=$( echo $line | cut -d, -f $index | cut -d'.' -f 1 )
+			let "value=${value}+${res}"
+		fi
+	done < $data
+	if [[ $count != 0 ]]; then
+		echo "$value/$count" | bc
+	else
+		echo -1
+	fi
+}
+
+cnvt_unit_to_nsec()
+{
+	in_unit=$1
+	local -n rval=$2
+
+	if [[ $in_unit == "h"* ]]; then
+		rval=3600000000000
+	elif [[ $in_unit == "ms"* ]]; then
+		rval=1000000
+	elif [[ $in_unit == "m"* ]]; then
+		rval=60000000000
+	elif [[ $in_unit == "s"* ]]; then
+		rval=1000000000
+	elif [[ $in_unit == "u"* ]]; then
+		rval=1000
+	elif [[ $in_unit == "n"* ]]; then
+		rval=1
+	else
+		echo Error  cnvt_unit_to_nsec: Invalid unit $in_unit
+		exit 1
+	fi
+}
+
+convert_unit_time()
+{
+	time_base_unit=0
+	time_cnvt_to=0
+
+	if [[ ! -f $1 ]]; then
+		rm -f ${1}_cnvt
+	else
+		grep -v ^# $1 | cut -d',' -f $2,$3 | grep ^[1-9] > tmp
+		while IFS= read -r line
+		do
+			base=$(echo $line | cut -d',' -f 1)
+			unit=$(echo $line | cut -d',' -f 2)
+			cnvt_unit_to_nsec $unit time_base_unit
+			cnvt_unit_to_nsec ns time_cnvt_to
+			cnv_value=`echo \(${base}*${time_base_unit}\)/$time_cnvt_to | bc`
+			echo ${cnv_value}${to_unit} >> ${1}_cnvt
+		done < tmp
+		rm -f tmp
+	fi
+}
+
+obtain_files()
+{
+	local -n res_list="$2"
+	ltest_name=""
+	rfile_list=()
+
+	results_list=()
+	lindex=0
+	for val in "${res_list[@]}"; do
+		sv=""
+		lt_name=""
+		if [[ ${4:-} != "" ]]; then
+			if [[ ${5:-} == "" ]]; then
+				results_list[$lindex]=$(grep ${1} $val | grep $4 )
+				ltest_name=${3}_${4}
+			else
+				results_list[$lindex]=$(grep ${1} $val | grep $4 | grep $5)
+				ltest_name=${3}_${4}
+			fi
+		else
+			results_list[$lindex]=$(grep ${1} $val )
+			ltest_name=${3}
+		fi
+		let "lindex=$lindex+1"
+	done
+}
+
+create_header()
+{
+	info="${1}"
+	ofile=${2}
+
+	hdr_string=system
+
+	if [[ ! -f $ofile ]]; then
+		for rel in "${release_name[@]}"; do
+			hdr_string=${hdr_string},"$rel $info"
+		done
+		echo "$hdr_string" > $ofile
+	fi
+}
+
+
+add_fio()
+{
+	local -n arr_ref=$2
+	bw_KiB_s=""
+	iops=""
+	clat_us=""
+	lat_us=""
+	slat_us=""
+
+	obtain_files ${1} "${!arr_ref}" fio
+	hdr_string="op,blocksize_KiB,njobs,ndisks,iodepth"
+	for field in bw_KiB_s iops clat_us lat_us slat_us; do
+		for rel in "${release_name[@]}"; do
+			hdr_string=${hdr_string},"$rel $field"
+		done
+	done
+	header_out=1
+	while IFS= read -r line
+	do
+		if [[ $line = "#"* ]]; then
+			continue
+		fi
+		if [[ $line == "op"* ]]; then
+			echo ---------
+			echo $hdr_string
+			continue
+		fi
+		search_for=$(echo $line | cut -d',' -f1-5)
+		separ=""
+		for val_file in "${results_list[@]}"; do
+			rval=$(grep $search_for $val_file)
+			val=$(echo $rval | cut -d',' -f 6)
+			bw_KiB_s=${bw_KiB_s}${separ}${val}
+			val=$(echo $rval | cut -d',' -f 7)
+			iops=${iops}${separ}${val}
+			val=$(echo $rval | cut -d',' -f 8)
+			clat_us=${clat_us}${separ}${val}
+			val=$(echo $rval | cut -d',' -f 9)
+			lat_us=${lat_us}${separ}${val}
+			val=$(echo $rval | cut -d',' -f 10)
+			slat_us=${slat_us}${separ}${val}
+			separ=","
+		done
+		echo ${search_for},${bw_KiB_s},${iops},${clat_us},${lat_us},${slat_us}
+		separ=""
+		bw_KiB_s=""
+		iops=""
+		clat_us=""
+		lat_us=""
+		slat_us=""
+	done < ${results_list[0]}
+}
+
+add_pyperf()
+{
+	local -n arr_ref=$2
+	sys=$1
+	sys_cat=$3
+	name=$4
+	header=$5
+	field=$6
+
+	obtain_files ${sys} "${!arr_ref}" ${name}
+	ofile=merged_csvs/${name}_merged_${sys_cat}.csv 
+	create_header "${header}" $ofile
+	value_line=${sys}
+	for val_file in "${results_list[@]}"; do
+		convert_unit_time $val_file 2 3
+		if [[ -f ${val_file}_cnvt ]]; then
+			rval=$(geomean ${val_file}_cnvt ${field})
+		fi
+		if [[ ! -f ${val_file}_cnvt ]]  || [[ $rval == "" ]]; then
+			echo $sys is missing $name test. >> missing_tests
+			rm -f ${val_file}_cnvt
+			return
+		fi
+		rm -f ${val_file}_cnvt
+		value_line=${value_line},${rval}
+	done
+	echo $value_line >> $ofile
+}
+
+report_on_grep_value()
+{
+	local -n arr_ref=$2
+
+	sys=$1
+	sys_cat=$3
+	name=$4
+	header=$5
+	index=$6
+	#
+	# We need to remove " from the field string else the grep will not find
+	# the value
+	#
+	field=$(echo $7 | sed "s/\"//g")
+
+	error=0
+	obtain_files ${sys} "${!arr_ref}" ${name}
+
+	ofile=merged_csvs/${name}_merged_${sys_cat}.csv
+	create_header "${header}" $ofile
+	value_line=${sys}
+	for val_file in "${results_list[@]}"; do
+		if [[ $val_file != "NONE" ]]; then
+			rval=`grep ${field} ${val_file} | cut -d, -f ${index}`
+			if [[ $rval == "" ]]; then
+				echo $sys is missing $name test. >> missing_tests
+				error=1
+				rval=-1
+			fi
+		else
+			rval=-1
+		fi
+		value_line=${value_line},${rval}
+	done
+	if [[ $error == 0 ]]; then
+		echo $value_line >> $ofile
+	fi
+}
+
+report_on_max_value()
+{
+	local -n arr_ref=$2
+
+	sys=$1
+	sys_cat=$3
+	name=$4
+	header=$5
+	field=$6
+	error=0
+
+	obtain_files ${sys} "${!arr_ref}" ${name}
+
+	ofile=merged_csvs/${name}_merged_${sys_cat}.csv
+	create_header "${header}" $ofile
+	value_line=${sys}
+	for val_file in "${results_list[@]}"; do
+		rval=$(max "${val_file}" ${field})
+		if [[ $rval == "-1" ]]; then
+			echo $sys is missing $name test. >> missing_tests
+			error=1
+			continue
+		fi
+		value_line=${value_line},${rval}
+	done
+	if [[ $error -eq 0 ]]; then
+		echo $value_line >> $ofile
+	fi
+}
+
+report_on_geomean_value()
+{
+	local -n arr_ref=$2
+
+	sys=$1
+	sys_cat=$3
+	name=$4
+	header=$5
+	field=$6
+
+	obtain_files ${sys} "${!arr_ref}" ${name}
+
+	ofile=merged_csvs/${name}_merged_${sys_cat}.csv
+	create_header "${header}" $ofile
+	value_line=${sys}
+	for val_file in "${results_list[@]}"; do
+		rval=$(geomean ${val_file} ${field})
+		if [[ $rval == "" ]]; then
+			echo $sys is missing $name test. >> missing_tests
+			return
+		fi
+		value_line=${value_line},${rval}
+	done
+	echo $value_line >> $ofile
+}
+
+report_on_avg_value()
+{
+	local -n arr_ref=$2
+
+	sys=$1
+	sys_cat=$3
+	name=$4
+	header=$5
+	index=$6
+	error=0
+
+	obtain_files ${sys} "${!arr_ref}" ${name}
+
+	ofile=merged_csvs/${name}_merged_${sys_cat}.csv
+	create_header "${header}" $ofile
+	value_line=${sys}
+	for val_file in "${results_list[@]}"; do
+		if [[ ${val_file} == "" ]]; then
+			echo $sys is missing $name test. >> missing_tests
+			error=1
+			continue
+		fi
+		rval=$(average ${val_file} ${index})
+		if [[ $rval == "-1" ]]; then
+			echo $sys is missing $name test. >> missing_tests
+			error=1
+		fi
+		value_line=${value_line},${rval}
+	done
+	if [[ $error == 0 ]]; then
+		echo $value_line >> $ofile
+	fi
+}
+
+add_stress_ng()
+{
+	local -n arr_ref=$2
+
+	obtain_files $1 "${!arr_ref}" stress_ng
+	ofile=merged_csvs/ph_stress_ng_merged_${3}.csv
+	create_header "Geomean" $ofile
+	value_line=${1}
+	for val_file in "${results_list[@]}"; do
+		#
+		# Missing tests, messes up geomean. Remove when fixed.
+		#
+		grep -v "zlib " $val_file | grep -v "Jpeg Compression" > ${val_file}_updated
+		rval=$(geomean ${val_file}_updated 2)
+		rm -f ${val_file}_updated
+		value_line=${value_line},${rval}
+	done
+	echo $value_line >> $ofile
+}
+
+add_speccpu2017()
+{
+	local -n arr_ref=$2
+	for sub_test in intrate fprate
+	do
+		located=0
+		obtain_files $1 "${!arr_ref}" speccpu2017 $sub_test
+		ofile=merged_csvs/speccpu2017_${sub_test}_merged_${3}.csv
+		create_header "Geomean" $ofile
+		value_line=${1}
+		for val_file in "${results_list[@]}"; do
+			located=1
+			grep -q ",NR," $val_file
+			if [[ $? -eq 0 ]]; then
+				echo $1 $val_file speccpu has NR entries >> speccpu_nr
+				rval=NR
+			else
+				rval=$(geomean $val_file 4)
+				if [[ $rval == "" ]]; then
+					echo $1 is missing $name test. >> missing_tests
+					rval=NR
+				fi
+			fi
+			value_line=${value_line},${rval}
+		done
+		echo $value_line | grep -q ','
+		if [[ $? -eq 0 ]] && [[ $located -eq 1 ]]; then
+			echo $value_line >> $ofile
+		fi
+	done
+}
+
+add_streams()
+{
+	local -n arr_ref=$2
+	#
+	# Assumption O3
+	#
+	obtain_files $1 "${!arr_ref}" streams
+	for sub_test in Copy Add Triad Scale;
+	do
+		ofile="merged_csvs/streams_${sub_test}_merged_${3}.csv"
+		create_header "MB/s" $ofile
+		value_line=$1
+		for val_file in "${results_list[@]}"; do
+			line=$( grep ^${sub_test} $val_file | tail -1 )
+			rval=$(max_in_line "${line}" )
+			if [[ $rval == "" ]]; then
+				echo $sys is missing $name test. >> missing_tests
+				rval=-1
+			fi
+			value_line=${value_line},${rval}
+		done
+		echo  $value_line | grep -q ','
+		if [[ $? -eq 0 ]]; then
+			echo $value_line >> $ofile
+		fi
+	done
+}
+
+add_uperf()
+{
+	local -n arr_ref=$2
+
+	sizes=$(grep uperf ${arr_ref[0]} | grep throughput | grep $1 | rev | cut -d'/' -f 3 | rev | sort -un)
+	test_type_list=$(grep uperf ${arr_ref[0]} | grep throughput | grep $1 | rev | cut -d'/' -f 5 | rev | sort -u)
+	#
+	# First throughput
+	#
+	for i in $sizes; do
+		for j in $test_type_list; do
+			value_line=$1
+			ofile="merged_csvs/uperf_${j}_${i}_merged_${3}_tp.csv"
+			create_header "Max Gb/s" $ofile
+			obtain_files $1 "${!arr_ref}" uperf "$j/tcp/$i" throughput
+			for val_file in "${results_list[@]}"; do
+				if [[ $val_file == "" ]]; then
+					rval=NA
+				else
+					rval=$(max "$val_file" 2)
+				fi
+				value_line=${value_line},${rval}
+			done
+			echo $value_line >> $ofile
+		done
+	done
+	#
+	# Now latency
+	#
+	sizes=$(grep uperf ${arr_ref[0]} | grep lat.csv | grep $1 | rev | cut -d'/' -f 3 | rev | sort -un)
+	test_type_list=$(grep uperf ${arr_ref[0]} | grep lat.csv | grep $1 | rev | cut -d'/' -f 5 | rev | sort -u)
+	#
+	# Now latency
+	#
+	for i in $sizes; do
+		for j in $test_type_list; do
+			value_line=$1
+			ofile="merged_csvs/uperf_${j}_${i}_merged_${3}_lat.csv"
+			create_header "Max usec" $ofile
+			obtain_files $1 "${!arr_ref}" uperf "$j/tcp/$i" lat
+			for val_file in "${results_list[@]}"; do
+				if [[ $val_file == "" ]]; then
+					rval=NA
+				else
+					rval=$(max "$val_file" 2)
+				fi
+				value_line=${value_line},${rval}
+			done
+			echo $value_line >> $ofile
+		done
+	done
+}
+
+pull_field()
+{
+	echo $1 | cut -d, -f $2
+}
+
+merge_test()
+{
+	declare -a reduce_files
+	runs=${3}
+	releases=${4}
+
+	#
+	# Need to hande similarities between coremark and coremark_pro.
+	# The results directory has date as part of it, so coremark_2 will filter
+	# out coremark_pro while letting coremark through.
+	#
+	if [[ $1 == "coremark" ]]; then
+		look_for=coremark_2
+	else
+		look_for=$1
+	fi
+	#
+	# Verify test exists in each run designation
+	#
+	for run in $runs; do
+		grep -q $look_for $run
+		if [[ $? -ne 0 ]]; then
+			echo $1 not part of $run
+			return
+		fi
+	done
+	rindex=0
+	for run in $runs; do
+		reduce_files[$rindex]=$(mktemp /tmp/reduce.XXXXX)
+		grep $look_for $run > ${reduce_files[$rindex]}
+		let "rindex=$rindex+1"
+	done
+
+	#
+	# Merge for each system.
+	#
+	while IFS= read -r host
+	do
+		grep_on=""
+		field_index=""
+		if [[ ${test_definitions["${1}"]} != "" ]]; then
+			test_info=${test_definitions["${1}"]}
+			reduction_function=$(pull_field "${test_info}" 1)
+			if [[ $reduction_function != "" ]]; then
+				file_label=$(pull_field "${test_info}" 2)
+				header_label=$(pull_field "${test_info}" 3)
+				if [[ $reduction_function == "report_on_grep_value" ]]; then
+					grep_on=$(pull_field "${test_info}" 4)
+					if [[ $grep_on != "" ]]; then
+						grep_on=\"${grep_on}\"
+					else
+						# Give an invalid name, 
+						grep_on="NONE"
+					fi
+					field_index=$(pull_field "${test_info}" 5)
+				else
+					grep_on=""
+					field_index=$(pull_field "${test_info}" 4)
+				fi
+				$reduction_function $host reduce_files "${2}" "$file_label" "${header_label}" ${field_index} "${grep_on}"
+				continue
+			fi
+		fi
+		#
+		# Special processing functions
+		#
+		if [[ $look_for == "fio" ]]; then
+			if [[ $fio_warning -eq 0 ]]; then
+				echo fio: To be done later.
+				fio_warning=1
+			fi
+#			add_fio $host reduce_files ${2}
+			continue
+		fi
+		if [[ $look_for == "phoronix_stress-ng" ]]; then
+			if [[ $stress_ng_warning -eq 0 ]]; then
+				echo stress_ng to be done later.
+				stress_ng_warning=1
+			fi
+#			add_stress_ng $host reduce_files ${2}
+			continue
+		fi
+		if [[ $look_for == "speccpu2017" ]]; then
+			add_speccpu2017 $host reduce_files ${2}
+			continue
+		fi
+		if [[ $look_for == "streams" ]]; then
+			add_streams $host reduce_files ${2}
+			continue
+		fi
+		if [[ $look_for == "uperf" ]]; then
+			if [[ $uperf_warning -eq 0 ]]; then
+				echo uperf to be done later.
+				uperf_warning=1
+			fi
+#			add_uperf $host reduce_files ${2}
+			continue
+		fi
+	done < ${2}
+	#
+	# Remove temp files
+	#
+	for val in "${reduce_files[@]}"; do
+		rm -f $val
+	done
+}
+
+reduce_data()
+{
+	for sys_size in $sys_grouping_files; do
+		if [[ ! -f $sys_size ]]; then
+			echo Error: $sys_size grouping file not found
+			continue
+		fi
+		runs=$(ls -rt csv_file_list_*${sys_size})
+		releases=""
+		separ=""
+		for run in ${runs}; do
+			releases=${releases}${separ}$( echo $run | cut -d'_' -f 4- | rev | cut -d'_' -f2- | rev )
+			separ=" "
+		done
+		for test_ran in $tests
+		do
+			merge_test $test_ran ${sys_size} "${runs}" "${releases}"
+		done
+	done
+}
+
+usage()
+{
+	echo "merge_csvs takes and merges a desginated benchmark results from 2 to x number of distinct runs,"
+	echo "  and creates the appropriate csv file in merged_csvs."
+	echo "  Operational information:"
+	echo "    1) If a system grouping file(s) are not provided, the script will look into each of the designated"
+	echo "       results directories for systems used."
+	echo "    2) The script goes and locates the latest run of each benchmark in each directory"
+	echo "       If the test is not present for a particulat system it will be reported in the file missing."
+	echo "       For speccpu2017, if a run produced an NR for a results, it will be reported to the screen"
+	echo "       and into the file speccpu_nr"
+	echo "    3) A merged csv file for each system grouping will be found in merged_csvs.  Example"
+	echo "       passmark_merged_small.csv  will contain the results of each results directory designated"
+	echo "       with all the systems designated in the user provided file, small."
+	echo ""
+	echo "$1 Usage:"
+	echo "--only_retrieve:  Only retrieve the run results from the designated location"
+	echo "--retrieve_results <r1:label1,r2:label2,...>: Comma separated list  of results directory:label to associate with the results."
+	echo "--sys_grouping_files <s1,s2...>: List of files containg how we are to group the systems.  If not"
+	echo "  provided, all the systems are dumped into one csv file."
+	echo "--test_list <t1,t2...>:  List of tests to merge the csvs for.  If not present all supported tests"
+	echo "  are operated on"
+	echo " Example:""
+	echo "./merge_csvs  --retrieve_results /home/user/az_rhel10.1/rhel_10.1:rhel_10.1,/home/user/az_rhel10.1/rhel_10.d/rhel:rhel_10.d
+	exit 0
+}
+
+ARGUMENT_LIST=(
+	"retrieve_results"
+	"sys_grouping_files"
+	"test_list"
+)
+
+NO_ARGUMENTS=(
+	"only_retrieve"
+	"usage"
+)
+# read arguments
+opts=$(getopt \
+	--longoptions "$(printf "%s:," "${ARGUMENT_LIST[@]}")" \
+	--longoptions "$(printf "%s," "${NO_ARGUMENTS[@]}")" \
+	--name "$(basename "$0")" \
+	--options "h" \
+	-- "$@"
+)
+
+eval set "--$opts"
+#eval set -- "$opts"
+
+while [[ $# -gt 0 ]]; do
+case "$1" in
+	--only_retrieve)
+		only_retrieve=1
+		shift 1
+	;;
+	--retrieve_results)
+		retrieve_results=$2
+		results_dir=$2
+		shift 2
+	;;
+	--sys_grouping_files)
+		sys_grouping_files=$2
+		shift 2
+	;;
+	--test_list)
+		tests=$(echo $2 | sed "s/,/ /g")
+		shift 2
+	;;
+	--usage)
+		usage $0
+	;;
+	-h)
+		usage $0
+	;;
+	--)
+		break
+	;;
+	*)
+		echo option not found $1
+		usage $0
+	;;
+	esac
+done
+
+rm -rf merged_csvs missing_runs speccpu_nr specjbb_special missing_tests
+mkdir -p merged_csvs specjbb_special
+if [[ "$retrieve_results" != "" ]]; then
+	retrieve_results_data $retrieve_results
+fi
+if [[ $only_retrieve -eq 1 ]]; then
+	exit 0
+fi
+
+#
+# Determine results directories, release name and verify everything is 
+# as expected.
+#
+results_dir=$(echo $results_dir | sed "s/,/ /g")
+wc=$(echo $results_dir | wc -w)
+if [[ $wc -le 1 ]]; then
+	echo Must have 2 or more directories
+	usage $0
+fi
+index=0
+for full in $results_dir; do
+	rel=$(echo $full | cut -d':' -f 2)
+	dir=$(echo $full | cut -d':' -f 1)
+	if [[ ${rel} == "" ]]; then
+		echo Error $full run, did not specify label.
+		exit 1
+	fi
+	if [[ ! -d $dir ]]; then
+		echo Error $dir does not exist.
+		exit 1
+	fi
+	release_name[$index]=$rel
+	let "index=$index+1"
+done
+sys_grouping_files=$(echo $sys_grouping_files | sed "s/,/ /g")
+# Verify sys grouping file is present.
+#
+for sys in $sys_grouping_files; do
+	if [[ ! -f $sys ]]; then
+		echo Error: $sys grouping file does not exists.
+		exit 1
+	fi
+done
+verify_sys_grouping
+
+locate_results
+
+reduce_data
+#
+# Clean up now.
+#
+for remove in $removal_list; do
+	rm -rf $remove
+done
+exit 0
