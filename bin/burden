@@ -2114,6 +2114,7 @@ create_ansible_options()
 		#
 		echo --- > ansible_vars_main.yml
 		echo config_info: >> ansible_vars_main.yml
+		echo "  "scenario_file: ${gl_used_scenario} >> ansible_vars_main.yml
 		echo "  "hostname_file: $hostdir >> ansible_vars_main.yml
 		echo "  "local_run_dir: $running_dir >> ansible_vars_main.yml
 		verify_system_type $gl_system_type
@@ -3074,6 +3075,11 @@ run_scenario()
 	fi
 
 	#
+	# Save the full path to the scenario file
+	#
+	scenario_fullpath=`realpath ${scenario}`
+
+	#
 	# Convert the scenario file.  After this the scenario will point to the parsed
 	# file
 	convert_scenario_file $scenario
@@ -3234,6 +3240,10 @@ run_scenario()
 				done
 			fi
 
+			#
+			# Now add the saved scenario filename
+			#
+			test_cli="${test_cli} --used_scenario ${scenario_fullpath}"
 		
 			#
 			# Have the line now, run the command.
@@ -4215,6 +4225,10 @@ set_general_value()
 			gl_use_spot=$2
 			shift_by=2
 		;;
+		--used_scenario)
+			gl_used_scenario=$2
+			shift_by=2
+		;;
 		--verbose)
 			usage "1"
 			shift_by=1
@@ -4284,6 +4298,7 @@ grab_cli_data()
 		"upload_rpms"
 		"use_pcp"
 		"use_spot"
+		"used_scenario"
 	)
 
 	NO_ARGUMENTS=(
